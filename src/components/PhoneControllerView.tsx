@@ -508,9 +508,11 @@ export function PhoneControllerView({ pin, initialMode = 'auto' }: PhoneControll
     }
   };
 
-  const bubbleX = Math.max(-34, Math.min(34, telemetry.rollNormalized * 34));
-  const bubbleY = Math.max(-34, Math.min(34, telemetry.pitchNormalized * 34));
-  const miniPhoneTransform = `perspective(155px) rotateX(${12 + telemetry.pitchDeg * 1.4}deg) rotateY(${telemetry.yawDeg * 1.15}deg) rotateZ(${telemetry.rollDeg * 1.45}deg)`;
+  const bubbleX = Math.max(-32, Math.min(32, telemetry.rollNormalized * 32));
+  // Match VirtualPhonePanel: forward pitch (+deg, accelerate) moves indicator UP
+  const bubbleY = Math.max(-32, Math.min(32, -telemetry.pitchNormalized * 32));
+  const phoneFrameTransform = `perspective(155px) rotateX(${14 + telemetry.pitchDeg * 1.1}deg) rotateZ(${telemetry.rollDeg * 1.2}deg)`;
+  const miniBoardTransform = `perspective(155px) rotateX(${16 + telemetry.pitchDeg * 1.2}deg) rotateY(${telemetry.rollDeg * 1.15}deg) rotateZ(${telemetry.rollDeg * 0.32 - telemetry.yawDeg * 0.45}deg)`;
 
   const connLabel =
     connState === 'connected'
@@ -647,16 +649,26 @@ export function PhoneControllerView({ pin, initialMode = 'auto' }: PhoneControll
         <div className="phone-center-col">
           <div className="phone-visual-row">
             <div className="mini-phone-wrap" aria-hidden="true">
-              <div className="mini-phone-board" style={{ transform: miniPhoneTransform }}>
-                <span className="mini-phone-stripe" />
+              <div className="mini-phone-stage">
+                <div className="mini-phone-frame" style={{ transform: phoneFrameTransform }}>
+                  <span className="mini-phone-speaker" />
+                </div>
+                <div className="mini-phone-board" style={{ transform: miniBoardTransform }}>
+                  <span className="mini-phone-stripe" />
+                  <span className="mini-phone-tail-fin" />
+                </div>
               </div>
-              <span className="mini-phone-label">BOARD</span>
+              <span className="mini-phone-label">PHONE · BOARD</span>
             </div>
 
             <div className="bubble-level" aria-label="기울기 수평계">
               <span className="bubble-ring" />
               <span className="bubble-cross-h" />
               <span className="bubble-cross-v" />
+              <span className="bubble-dir top">▲</span>
+              <span className="bubble-dir bottom">▼</span>
+              <span className="bubble-dir left">◀</span>
+              <span className="bubble-dir right">▶</span>
               <span
                 className="bubble-dot"
                 style={{ transform: `translate(${bubbleX}px, ${bubbleY}px)` }}

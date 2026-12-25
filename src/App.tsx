@@ -229,58 +229,68 @@ export function App() {
               )}
             </div>
 
-            <div className="hud-cluster">
-              <div className="glass-pill hearts-pill" aria-label={`남은 체력 ${hud.lives}`}>
-                {Array.from({ length: hud.maxLives }).map((_, i) => (
-                  <Heart
-                    key={i}
-                    className={`heart-icon ${i >= hud.lives ? 'lost' : ''}`}
-                    fill={i < hud.lives ? '#ff5b5b' : '#9fb8be'}
-                    color={i < hud.lives ? '#ff5b5b' : '#9fb8be'}
-                  />
-                ))}
+            <div className="hud-top-right-col">
+              <div className="hud-cluster">
+                <div className="glass-pill hearts-pill" aria-label={`남은 체력 ${hud.lives}`}>
+                  {Array.from({ length: hud.maxLives }).map((_, i) => (
+                    <Heart
+                      key={i}
+                      className={`heart-icon ${i >= hud.lives ? 'lost' : ''}`}
+                      fill={i < hud.lives ? '#ff5b5b' : '#9fb8be'}
+                      color={i < hud.lives ? '#ff5b5b' : '#9fb8be'}
+                    />
+                  ))}
+                </div>
+
+                <button
+                  id="btn-remote"
+                  className={`icon-btn remote-icon-btn ${remoteStatus.count > 0 ? 'connected' : ''}`}
+                  onClick={() => setShowRemoteModal(true)}
+                  title="스마트폰 자이로 컨트롤러 연결"
+                  aria-label="스마트폰 컨트롤러"
+                >
+                  <Smartphone size={18} />
+                  {remoteStatus.count > 0 && <span className="remote-dot" />}
+                </button>
+
+                <button
+                  id="btn-camera"
+                  className="icon-btn"
+                  onClick={handleCamera}
+                  title={`카메라 전환: ${CAMERA_LABELS[hud.cameraMode]} (C)`}
+                  aria-label="카메라 전환"
+                >
+                  <Camera size={18} />
+                </button>
+
+                <button
+                  id="btn-mute"
+                  className="icon-btn"
+                  onClick={handleMute}
+                  title={hud.muted ? '소리 켜기 (M)' : '음소거 (M)'}
+                  aria-label="소리 토글"
+                >
+                  {hud.muted ? <VolumeX size={18} /> : <Volume2 size={18} />}
+                </button>
+
+                <button
+                  id="btn-pause"
+                  className="icon-btn"
+                  onClick={handlePause}
+                  title="일시정지 (P / Esc)"
+                  aria-label="일시정지"
+                >
+                  <Pause size={18} />
+                </button>
               </div>
 
-              <button
-                id="btn-remote"
-                className={`icon-btn remote-icon-btn ${remoteStatus.count > 0 ? 'connected' : ''}`}
-                onClick={() => setShowRemoteModal(true)}
-                title="스마트폰 자이로 컨트롤러 연결"
-                aria-label="스마트폰 컨트롤러"
-              >
-                <Smartphone size={18} />
-                {remoteStatus.count > 0 && <span className="remote-dot" />}
-              </button>
-
-              <button
-                id="btn-camera"
-                className="icon-btn"
-                onClick={handleCamera}
-                title={`카메라 전환: ${CAMERA_LABELS[hud.cameraMode]} (C)`}
-                aria-label="카메라 전환"
-              >
-                <Camera size={18} />
-              </button>
-
-              <button
-                id="btn-mute"
-                className="icon-btn"
-                onClick={handleMute}
-                title={hud.muted ? '소리 켜기 (M)' : '음소거 (M)'}
-                aria-label="소리 토글"
-              >
-                {hud.muted ? <VolumeX size={18} /> : <Volume2 size={18} />}
-              </button>
-
-              <button
-                id="btn-pause"
-                className="icon-btn"
-                onClick={handlePause}
-                title="일시정지 (P / Esc)"
-                aria-label="일시정지"
-              >
-                <Pause size={18} />
-              </button>
+              <VirtualPhonePanel
+                provider={virtualProvider}
+                getRemoteProvider={() => remoteHubRef.current?.slots[0] ?? null}
+                remoteConnected={remoteStatus.count > 0}
+                expanded={showVirtualPhone}
+                onToggleExpanded={() => setShowVirtualPhone((v) => !v)}
+              />
             </div>
           </div>
 
@@ -322,28 +332,21 @@ export function App() {
           {/* Bottom Bar */}
           <div className="hud-bottom">
             <div className="hud-bottom-left">
-              <VirtualPhonePanel
-                provider={virtualProvider}
-                expanded={showVirtualPhone}
-                onToggleExpanded={() => setShowVirtualPhone((v) => !v)}
-              />
-              {!showVirtualPhone && (
-                <div className={`key-hint-bar ${hud.distance > 120 ? 'faded' : ''}`}>
-                  <span className="key-item">
-                    <kbd className="kbd">←</kbd>
-                    <kbd className="kbd">→</kbd> 카빙 / 스핀
-                  </span>
-                  <span className="key-item">
-                    <kbd className="kbd">↓</kbd> 웅크리기
-                  </span>
-                  <span className="key-item">
-                    <kbd className="kbd">Space</kbd> 점프
-                  </span>
-                  <span className="key-item">
-                    <kbd className="kbd">C</kbd> {CAMERA_LABELS[hud.cameraMode]}
-                  </span>
-                </div>
-              )}
+              <div className={`key-hint-bar ${hud.distance > 120 ? 'faded' : ''}`}>
+                <span className="key-item">
+                  <kbd className="kbd">←</kbd>
+                  <kbd className="kbd">→</kbd> 카빙 / 스핀
+                </span>
+                <span className="key-item">
+                  <kbd className="kbd">↓</kbd> 웅크리기
+                </span>
+                <span className="key-item">
+                  <kbd className="kbd">Space</kbd> 점프
+                </span>
+                <span className="key-item">
+                  <kbd className="kbd">C</kbd> {CAMERA_LABELS[hud.cameraMode]}
+                </span>
+              </div>
             </div>
 
             {/* Mobile / Touch Controls */}

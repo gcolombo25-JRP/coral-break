@@ -1382,30 +1382,71 @@ button {
   gap: 6px;
 }
 
-.mini-phone-board {
-  width: 78px;
-  height: 44px;
-  border-radius: 22px;
-  background: linear-gradient(135deg, #ff6b4a, #fff4e6);
-  border: 2px solid #fff;
-  box-shadow: 0 8px 18px rgba(0, 0, 0, 0.28);
+.mini-phone-stage {
+  position: relative;
+  width: 92px;
+  height: 76px;
   display: grid;
   place-items: center;
+}
+
+.mini-phone-frame {
+  position: absolute;
+  width: 86px;
+  height: 46px;
+  border-radius: 10px;
+  border: 2px solid rgba(255, 255, 255, 0.72);
+  background: rgba(15, 23, 42, 0.34);
+  box-shadow: 0 6px 14px rgba(0, 0, 0, 0.22);
+  display: flex;
+  align-items: center;
+  padding-left: 5px;
+  transition: transform 0.06s linear;
+}
+
+.mini-phone-speaker {
+  width: 3px;
+  height: 16px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.55);
+}
+
+.mini-phone-board {
+  position: relative;
+  width: 28px;
+  height: 66px;
+  border-radius: 50% 50% 34% 34% / 74% 74% 26% 26%;
+  background: linear-gradient(180deg, #ff6b4a 0%, #ffb085 45%, #fff4e6 100%);
+  border: 2px solid #fff;
+  box-shadow: 0 8px 18px rgba(0, 0, 0, 0.3);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
   transition: transform 0.06s linear;
 }
 
 .mini-phone-stripe {
-  width: 82%;
-  height: 5px;
+  width: 4px;
+  height: 78%;
   border-radius: 999px;
   background: #ffbe2e;
 }
 
+.mini-phone-tail-fin {
+  position: absolute;
+  bottom: 5px;
+  width: 12px;
+  height: 4px;
+  border-radius: 999px;
+  background: rgba(11, 58, 72, 0.55);
+}
+
 .mini-phone-label {
-  font-size: 10px;
+  font-size: 9px;
   font-weight: 800;
   letter-spacing: 0.14em;
-  opacity: 0.72;
+  opacity: 0.78;
 }
 
 .bubble-level {
@@ -1418,6 +1459,19 @@ button {
   display: grid;
   place-items: center;
 }
+
+.bubble-dir {
+  position: absolute;
+  font-size: 7px;
+  line-height: 1;
+  color: rgba(240, 249, 255, 0.62);
+  pointer-events: none;
+}
+
+.bubble-dir.top { top: 4px; }
+.bubble-dir.bottom { bottom: 4px; }
+.bubble-dir.left { left: 5px; }
+.bubble-dir.right { right: 5px; }
 
 .bubble-ring {
   position: absolute;
@@ -1694,7 +1748,19 @@ body.phone-ctrl-active {
   padding: 6px 9px;
 }
 
-/* ---- Bottom-left Virtual Phone Controller Panel ---- */
+/* ---- Upper-right 폰화면 (Phone Screen) Dock ---- */
+.hud-top-right-col {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 10px;
+  pointer-events: none;
+}
+
+.hud-top-right-col > * {
+  pointer-events: auto;
+}
+
 .hud-bottom-left {
   display: flex;
   align-items: flex-end;
@@ -1706,11 +1772,12 @@ body.phone-ctrl-active {
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  padding: 8px 14px;
+  padding: 6px 12px;
   border-radius: 999px;
   border: 1px solid rgba(255, 255, 255, 0.72);
-  background: rgba(255, 255, 255, 0.76);
+  background: rgba(255, 255, 255, 0.78);
   backdrop-filter: blur(10px);
+  -webkit-backdrop-filter: blur(10px);
   color: #0b3a48;
   font-size: 12px;
   font-weight: 800;
@@ -1718,18 +1785,25 @@ body.phone-ctrl-active {
   box-shadow: 0 8px 20px rgba(7, 74, 89, 0.14);
 }
 
+.virtual-phone-pill.connected {
+  border-color: rgba(16, 185, 129, 0.65);
+  background: rgba(236, 253, 245, 0.9);
+  color: #065f46;
+}
+
 .virtual-phone-panel {
-  width: 214px;
-  padding: 10px;
+  width: 204px;
+  padding: 9px 10px 10px;
   border-radius: 18px;
-  background: rgba(8, 47, 73, 0.62);
+  background: rgba(8, 47, 73, 0.56);
   backdrop-filter: blur(14px);
-  border: 1px solid rgba(255, 255, 255, 0.3);
+  -webkit-backdrop-filter: blur(14px);
+  border: 1px solid rgba(255, 255, 255, 0.34);
   color: #f0f9ff;
-  box-shadow: 0 12px 30px rgba(4, 34, 54, 0.28);
+  box-shadow: 0 12px 28px rgba(4, 34, 54, 0.24);
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: 7px;
   user-select: none;
   touch-action: none;
 }
@@ -1750,6 +1824,16 @@ body.phone-ctrl-active {
   letter-spacing: 0.02em;
 }
 
+.vphone-live-tag {
+  padding: 1px 5px;
+  border-radius: 999px;
+  background: rgba(16, 185, 129, 0.85);
+  color: #ffffff;
+  font-size: 9px;
+  font-weight: 900;
+  letter-spacing: 0.06em;
+}
+
 .vphone-head-actions {
   display: inline-flex;
   align-items: center;
@@ -1761,21 +1845,21 @@ body.phone-ctrl-active {
   border-radius: 999px;
   border: 1px solid rgba(255, 255, 255, 0.28);
   background: rgba(255, 255, 255, 0.1);
-  color: rgba(240, 249, 255, 0.78);
+  color: rgba(240, 249, 255, 0.8);
   font-size: 10px;
   font-weight: 700;
   cursor: pointer;
 }
 
 .vphone-chip-btn.on {
-  background: rgba(20, 184, 166, 0.55);
-  border-color: rgba(94, 234, 212, 0.7);
+  background: rgba(20, 184, 166, 0.58);
+  border-color: rgba(94, 234, 212, 0.72);
   color: #fff;
 }
 
 .vphone-mini-icon {
-  width: 22px;
-  height: 22px;
+  width: 21px;
+  height: 21px;
   border-radius: 999px;
   border: 1px solid rgba(255, 255, 255, 0.24);
   background: rgba(255, 255, 255, 0.12);
@@ -1787,9 +1871,9 @@ body.phone-ctrl-active {
 
 .vphone-tilt-pad {
   position: relative;
-  height: 86px;
+  height: 92px;
   border-radius: 13px;
-  background: radial-gradient(circle at 50% 45%, rgba(45, 212, 191, 0.22), rgba(8, 47, 73, 0.65));
+  background: radial-gradient(circle at 50% 48%, rgba(45, 212, 191, 0.24), rgba(8, 47, 73, 0.62));
   border: 1px solid rgba(255, 255, 255, 0.22);
   display: grid;
   place-items: center;
@@ -1805,7 +1889,7 @@ body.phone-ctrl-active {
 .vphone-axis-h,
 .vphone-axis-v {
   position: absolute;
-  background: rgba(255, 255, 255, 0.16);
+  background: rgba(255, 255, 255, 0.15);
   pointer-events: none;
 }
 
@@ -1819,29 +1903,96 @@ body.phone-ctrl-active {
   height: 100%;
 }
 
+.vphone-dir {
+  position: absolute;
+  font-size: 8px;
+  font-weight: 800;
+  letter-spacing: 0.02em;
+  color: rgba(240, 249, 255, 0.68);
+  pointer-events: none;
+  line-height: 1;
+}
+
+.vphone-dir.top {
+  top: 4px;
+  left: 50%;
+  transform: translateX(-50%);
+}
+
+.vphone-dir.bottom {
+  bottom: 4px;
+  left: 50%;
+  transform: translateX(-50%);
+}
+
+.vphone-dir.left {
+  left: 6px;
+  top: 50%;
+  transform: translateY(-50%);
+}
+
+.vphone-dir.right {
+  right: 6px;
+  top: 50%;
+  transform: translateY(-50%);
+}
+
+.vphone-phone-frame {
+  position: absolute;
+  width: 78px;
+  height: 40px;
+  border-radius: 9px;
+  border: 1.5px solid rgba(255, 255, 255, 0.68);
+  background: rgba(15, 23, 42, 0.34);
+  box-shadow: 0 5px 12px rgba(0, 0, 0, 0.22);
+  display: flex;
+  align-items: center;
+  padding-left: 4px;
+  pointer-events: none;
+}
+
+.vphone-phone-speaker {
+  width: 2.5px;
+  height: 14px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.52);
+}
+
 .vphone-mini-board {
-  width: 68px;
-  height: 36px;
-  border-radius: 18px;
-  background: linear-gradient(135deg, #ff6b4a, #fff4e6);
-  border: 2px solid rgba(255, 255, 255, 0.9);
+  position: relative;
+  width: 24px;
+  height: 56px;
+  border-radius: 50% 50% 34% 34% / 74% 74% 26% 26%;
+  background: linear-gradient(180deg, #ff6b4a 0%, #ffb085 46%, #fff4e6 100%);
+  border: 2px solid rgba(255, 255, 255, 0.94);
   box-shadow: 0 6px 14px rgba(0, 0, 0, 0.28);
-  display: grid;
-  place-items: center;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
   pointer-events: none;
 }
 
 .vphone-board-stripe {
-  width: 80%;
-  height: 4px;
+  width: 3.5px;
+  height: 78%;
   border-radius: 999px;
   background: #ffbe2e;
 }
 
+.vphone-board-tail-fin {
+  position: absolute;
+  bottom: 4px;
+  width: 10px;
+  height: 3.5px;
+  border-radius: 999px;
+  background: rgba(11, 58, 72, 0.58);
+}
+
 .vphone-dot {
   position: absolute;
-  width: 10px;
-  height: 10px;
+  width: 9px;
+  height: 9px;
   border-radius: 999px;
   background: #5eead4;
   box-shadow: 0 0 10px rgba(94, 234, 212, 0.95);
@@ -1850,9 +2001,9 @@ body.phone-ctrl-active {
 
 .vphone-readout {
   position: absolute;
-  bottom: 4px;
-  right: 7px;
-  font-size: 9px;
+  bottom: 3px;
+  right: 6px;
+  font-size: 8.5px;
   font-weight: 800;
   font-variant-numeric: tabular-nums;
   opacity: 0.85;
@@ -1861,7 +2012,7 @@ body.phone-ctrl-active {
 
 .vphone-btn-row {
   display: grid;
-  grid-template-columns: 1fr 1fr 0.9fr;
+  grid-template-columns: 1fr 1fr 0.88fr;
   gap: 5px;
 }
 
@@ -1869,13 +2020,13 @@ body.phone-ctrl-active {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  gap: 4px;
-  padding: 7px 4px;
-  border-radius: 11px;
+  gap: 3px;
+  padding: 6px 4px;
+  border-radius: 10px;
   border: 1px solid rgba(255, 255, 255, 0.28);
   background: rgba(255, 255, 255, 0.14);
   color: #fff;
-  font-size: 11px;
+  font-size: 10.5px;
   font-weight: 800;
   cursor: pointer;
 }

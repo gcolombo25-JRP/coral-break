@@ -112,6 +112,11 @@ export class RemoteSlotInputProvider {
     return this.output;
   }
 
+  /** Zero-allocation read of the latest remote pose without consuming one-shot events. */
+  public peekLatest(): Readonly<ControllerInput> {
+    return this.latest;
+  }
+
   public reset(): void {
     this.pendingAction = false;
     this.pendingPulse = 0;
