@@ -13,6 +13,7 @@
   "dependencies": {
     "@supabase/supabase-js": "^2.121.0",
     "lucide-react": "^1.96.0",
+    "peerjs": "^1.5.5",
     "qrcode": "^1.5.4",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",

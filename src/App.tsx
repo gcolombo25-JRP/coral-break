@@ -20,7 +20,9 @@ import { BOARD_SKINS, MAX_LIVES, WAVE_SETS } from './game/constants';
 import { fetchTopScores, submitScore, type ScoreRecord } from './game/leaderboard';
 import { isSupabaseConfigured } from './lib/supabase';
 import { RemotePairingModal } from './components/RemotePairingModal';
+import { VirtualPhonePanel } from './components/VirtualPhonePanel';
 import { SurfRemoteHub, type RemoteHubStatus } from './input/RemoteHub';
+import { VirtualPhoneInputProvider } from './input/VirtualPhoneInputProvider';
 import type { RemoteTransportMode } from './input/IControllerInputProvider';
 import type { GameHudState } from './types/game';
 
@@ -80,6 +82,8 @@ export function App() {
   const [leaderboard, setLeaderboard] = useState<ScoreRecord[]>([]);
   const [scoreStatus, setScoreStatus] = useState<'idle' | 'saving' | 'saved' | 'error'>('idle');
   const [showRemoteModal, setShowRemoteModal] = useState(false);
+  const [showVirtualPhone, setShowVirtualPhone] = useState(true);
+  const [virtualProvider] = useState(() => new VirtualPhoneInputProvider());
   const [remoteStatus, setRemoteStatus] = useState<RemoteHubStatus>({
     pin: '----',
     transport: 'offline',
@@ -101,16 +105,18 @@ export function App() {
     const unsubscribe = hub.onStatusChange(setRemoteStatus);
     hub.start('auto');
     engine.attachRemoteProvider(hub.slots[0]);
+    engine.attachVirtualProvider(virtualProvider);
 
     return () => {
       unsubscribe();
       engine.attachRemoteProvider(null);
+      engine.attachVirtualProvider(null);
       hub.dispose();
       remoteHubRef.current = null;
       engine.dispose();
       engineRef.current = null;
     };
-  }, []);
+  }, [virtualProvider]);
 
   useEffect(() => {
     if (hud.phase === 'gameover' && isSupabaseConfigured) {
@@ -315,20 +321,29 @@ export function App() {
 
           {/* Bottom Bar */}
           <div className="hud-bottom">
-            <div className={`key-hint-bar ${hud.distance > 120 ? 'faded' : ''}`}>
-              <span className="key-item">
-                <kbd className="kbd">←</kbd>
-                <kbd className="kbd">→</kbd> 카빙 / 스핀
-              </span>
-              <span className="key-item">
-                <kbd className="kbd">↓</kbd> 웅크리기
-              </span>
-              <span className="key-item">
-                <kbd className="kbd">Space</kbd> 점프
-              </span>
-              <span className="key-item">
-                <kbd className="kbd">C</kbd> {CAMERA_LABELS[hud.cameraMode]}
-              </span>
+            <div className="hud-bottom-left">
+              <VirtualPhonePanel
+                provider={virtualProvider}
+                expanded={showVirtualPhone}
+                onToggleExpanded={() => setShowVirtualPhone((v) => !v)}
+              />
+              {!showVirtualPhone && (
+                <div className={`key-hint-bar ${hud.distance > 120 ? 'faded' : ''}`}>
+                  <span className="key-item">
+                    <kbd className="kbd">←</kbd>
+                    <kbd className="kbd">→</kbd> 카빙 / 스핀
+                  </span>
+                  <span className="key-item">
+                    <kbd className="kbd">↓</kbd> 웅크리기
+                  </span>
+                  <span className="key-item">
+                    <kbd className="kbd">Space</kbd> 점프
+                  </span>
+                  <span className="key-item">
+                    <kbd className="kbd">C</kbd> {CAMERA_LABELS[hud.cameraMode]}
+                  </span>
+                </div>
+              )}
             </div>
 
             {/* Mobile / Touch Controls */}

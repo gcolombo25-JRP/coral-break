@@ -20,10 +20,15 @@ interface BirdEntry {
 
 interface DolphinEntry {
   group: THREE.Group;
+  tailPivot: THREE.Group;
+  splashRing: THREE.Mesh;
   phase: number;
   speed: number;
   baseX: number;
   baseZ: number;
+  jumpHeight: number;
+  jumpSpanZ: number;
+  dirSign: 1 | -1;
 }
 
 export function createEnvironment(): EnvironmentVisuals {
@@ -198,47 +203,170 @@ export function createEnvironment(): EnvironmentVisuals {
     });
   }
 
-  // 5. Playful Jumping Dolphins arcing across the left emerald lagoon!
+  // 5. Sculpted Playful Leaping Dolphins arcing across the left emerald lagoon!
   const dolphins: DolphinEntry[] = [];
-  const dolphinMat = new THREE.MeshStandardMaterial({
-    color: 0x2c8da8,
-    roughness: 0.35,
-    metalness: 0.15,
+  const dolphinBackMat = new THREE.MeshStandardMaterial({
+    color: 0x2c6f91,
+    roughness: 0.24,
+    metalness: 0.18,
   });
   const dolphinBellyMat = new THREE.MeshStandardMaterial({
-    color: 0xdff8ff,
-    roughness: 0.5,
+    color: 0xe6f6fc,
+    roughness: 0.36,
+    metalness: 0.05,
   });
-  const dolphinBodyGeo = new THREE.CapsuleGeometry(0.32, 1.35, 6, 10);
-  const dolphinBellyGeo = new THREE.CapsuleGeometry(0.24, 1.15, 6, 8);
-  const dolphinFinGeo = new THREE.ConeGeometry(0.25, 0.65, 5);
+  const dolphinEyeMat = new THREE.MeshStandardMaterial({
+    color: 0x0b1720,
+    roughness: 0.15,
+  });
+  const splashRingMat = new THREE.MeshBasicMaterial({
+    color: 0xffffff,
+    transparent: true,
+    opacity: 0.0,
+    depthWrite: false,
+    side: THREE.DoubleSide,
+  });
 
-  for (let i = 0; i < 2; i++) {
+  // Streamlined LatheGeometry profile (radius x, length y -> rotated so beak points -Z, tail +Z)
+  const bodyPts: THREE.Vector2[] = [
+    new THREE.Vector2(0.0, 1.48),   // tip of rostrum (beak)
+    new THREE.Vector2(0.055, 1.43),
+    new THREE.Vector2(0.095, 1.24), // slender beak base
+    new THREE.Vector2(0.18, 1.06),  // domed melon forehead
+    new THREE.Vector2(0.28, 0.82),
+    new THREE.Vector2(0.35, 0.45),  // sleek thorax
+    new THREE.Vector2(0.37, 0.08),  // fullest midsection
+    new THREE.Vector2(0.33, -0.32),
+    new THREE.Vector2(0.25, -0.68), // tapering torso
+    new THREE.Vector2(0.16, -1.0),  // muscular peduncle
+    new THREE.Vector2(0.095, -1.28),
+    new THREE.Vector2(0.05, -1.42), // tailstock
+    new THREE.Vector2(0.0, -1.45),
+  ];
+  const dolphinBodyGeo = new THREE.LatheGeometry(bodyPts, 18);
+  dolphinBodyGeo.rotateX(-Math.PI / 2); // beak at -Z, tail at +Z
+  dolphinBodyGeo.scale(0.84, 1.0, 1.0); // subtle lateral streamlining
+
+  // Pale underside belly fairing
+  const bellyPts: THREE.Vector2[] = [
+    new THREE.Vector2(0.0, 1.1),
+    new THREE.Vector2(0.15, 0.84),
+    new THREE.Vector2(0.26, 0.42),
+    new THREE.Vector2(0.29, 0.04),
+    new THREE.Vector2(0.23, -0.38),
+    new THREE.Vector2(0.12, -0.78),
+    new THREE.Vector2(0.0, -1.0),
+  ];
+  const dolphinBellyGeo = new THREE.LatheGeometry(bellyPts, 14);
+  dolphinBellyGeo.rotateX(-Math.PI / 2);
+  dolphinBellyGeo.scale(0.82, 0.72, 1.0);
+
+  // Falcate (curved crescent) dorsal fin
+  const dorsalShape = new THREE.Shape();
+  dorsalShape.moveTo(0, 0);
+  dorsalShape.quadraticCurveTo(0.18, 0.34, 0.46, 0.52);
+  dorsalShape.quadraticCurveTo(0.32, 0.24, 0.58, 0);
+  dorsalShape.closePath();
+  const dolphinDorsalGeo = new THREE.ExtrudeGeometry(dorsalShape, {
+    depth: 0.07,
+    bevelEnabled: true,
+    bevelThickness: 0.025,
+    bevelSize: 0.02,
+    bevelSegments: 2,
+    curveSegments: 10,
+  });
+  dolphinDorsalGeo.translate(-0.22, 0, -0.035);
+  dolphinDorsalGeo.rotateY(-Math.PI / 2); // fin faces backward (+Z)
+
+  // Swept pectoral flipper
+  const flipperShape = new THREE.Shape();
+  flipperShape.moveTo(0, 0);
+  flipperShape.quadraticCurveTo(0.3, -0.08, 0.58, -0.26);
+  flipperShape.quadraticCurveTo(0.34, -0.32, 0.14, -0.16);
+  flipperShape.closePath();
+  const dolphinFlipperGeo = new THREE.ExtrudeGeometry(flipperShape, {
+    depth: 0.04,
+    bevelEnabled: true,
+    bevelThickness: 0.015,
+    bevelSize: 0.015,
+    bevelSegments: 2,
+  });
+  dolphinFlipperGeo.translate(0, 0, -0.02);
+
+  // Horizontal crescent tail fluke
+  const flukeShape = new THREE.Shape();
+  flukeShape.moveTo(0, 0.12);
+  flukeShape.quadraticCurveTo(0.34, 0.02, 0.62, -0.22);
+  flukeShape.quadraticCurveTo(0.28, -0.18, 0, -0.04);
+  flukeShape.quadraticCurveTo(-0.28, -0.18, -0.62, -0.22);
+  flukeShape.quadraticCurveTo(-0.34, 0.02, 0, 0.12);
+  const dolphinFlukeGeo = new THREE.ExtrudeGeometry(flukeShape, {
+    depth: 0.045,
+    bevelEnabled: true,
+    bevelThickness: 0.016,
+    bevelSize: 0.014,
+    bevelSegments: 2,
+    curveSegments: 10,
+  });
+  dolphinFlukeGeo.rotateX(Math.PI / 2);
+
+  const dolphinEyeGeo = new THREE.SphereGeometry(0.038, 8, 8);
+  const splashRingGeo = new THREE.RingGeometry(0.55, 1.15, 22);
+  splashRingGeo.rotateX(-Math.PI / 2);
+
+  for (let i = 0; i < 3; i++) {
     const dg = new THREE.Group();
-    const body = new THREE.Mesh(dolphinBodyGeo, dolphinMat);
-    body.rotation.x = Math.PI / 2;
-    const belly = new THREE.Mesh(dolphinBellyGeo, dolphinBellyMat);
-    belly.rotation.x = Math.PI / 2;
-    belly.position.y = -0.14;
-    const dorsal = new THREE.Mesh(dolphinFinGeo, dolphinMat);
-    dorsal.position.set(0, 0.45, 0.1);
-    dorsal.rotation.x = -0.35;
-    const tail = new THREE.Mesh(dolphinFinGeo, dolphinMat);
-    tail.position.set(0, 0.02, 0.95);
-    tail.scale.set(1.6, 0.8, 0.4);
-    tail.rotation.x = Math.PI / 2;
-    dg.add(body, belly, dorsal, tail);
-    dg.scale.setScalar(1.25);
 
-    const bx = -22 - i * 8;
-    const bz = -34 - i * 26;
-    group.add(dg);
+    const body = new THREE.Mesh(dolphinBodyGeo, dolphinBackMat);
+    const belly = new THREE.Mesh(dolphinBellyGeo, dolphinBellyMat);
+    belly.position.set(0, -0.11, -0.02);
+
+    const dorsal = new THREE.Mesh(dolphinDorsalGeo, dolphinBackMat);
+    dorsal.position.set(0, 0.3, 0.04);
+
+    // Swept pectoral flippers on both sides
+    const leftFlipper = new THREE.Mesh(dolphinFlipperGeo, dolphinBackMat);
+    leftFlipper.position.set(-0.24, -0.14, -0.45);
+    leftFlipper.rotation.set(0.22, 2.38, -0.35);
+
+    const rightFlipper = new THREE.Mesh(dolphinFlipperGeo, dolphinBackMat);
+    rightFlipper.position.set(0.24, -0.14, -0.45);
+    rightFlipper.rotation.set(0.22, 0.76, 0.35);
+
+    // Glossy eyes on head sides
+    const eyeL = new THREE.Mesh(dolphinEyeGeo, dolphinEyeMat);
+    eyeL.position.set(-0.18, 0.04, -0.98);
+    const eyeR = new THREE.Mesh(dolphinEyeGeo, dolphinEyeMat);
+    eyeR.position.set(0.18, 0.04, -0.98);
+
+    // Articulated tail fluke pivot for live swim/leap flexion
+    const tailPivot = new THREE.Group();
+    tailPivot.position.set(0, 0, 1.32);
+    const fluke = new THREE.Mesh(dolphinFlukeGeo, dolphinBackMat);
+    fluke.position.set(0, 0, 0.04);
+    tailPivot.add(fluke);
+
+    dg.add(body, belly, dorsal, leftFlipper, rightFlipper, eyeL, eyeR, tailPivot);
+    dg.scale.setScalar(i === 0 ? 1.48 : 1.18);
+
+    const splashRing = new THREE.Mesh(splashRingGeo, splashRingMat.clone());
+    splashRing.visible = false;
+
+    const bx = -24 - i * 9;
+    const bz = -30 - i * 19;
+    group.add(dg, splashRing);
+
     dolphins.push({
       group: dg,
-      phase: i * 2.4,
-      speed: 1.5 + i * 0.25,
+      tailPivot,
+      splashRing,
+      phase: i * 2.1,
+      speed: 1.05 + i * 0.14,
       baseX: bx,
       baseZ: bz,
+      jumpHeight: i === 0 ? 4.4 : 3.4,
+      jumpSpanZ: i === 0 ? 13.5 : 11.5,
+      dirSign: i % 2 === 0 ? -1 : 1,
     });
   }
 
@@ -270,17 +398,50 @@ export function createEnvironment(): EnvironmentVisuals {
       }
     }
 
-    // Playful parabolic dolphin jumps periodically
+    // Playful parabolic dolphin jumps aligned smoothly along the leap tangent
     for (const d of dolphins) {
-      const cycle = ((time * d.speed + d.phase) % 6.0) / 6.0; // 0..1 loop
-      if (cycle < 0.36) {
-        const t = cycle / 0.36; // 0..1 jump arc
+      const cycle = ((time * d.speed + d.phase) % 5.4) / 5.4;
+      if (cycle < 0.44) {
+        const t = cycle / 0.44;
         d.group.visible = true;
-        const arcY = Math.sin(t * Math.PI) * 3.8 - 0.6;
-        d.group.position.set(d.baseX, arcY, d.baseZ + (t - 0.5) * 14);
-        d.group.rotation.x = Math.cos(t * Math.PI) * 0.85;
+
+        const arcY = Math.sin(t * Math.PI) * d.jumpHeight - 0.72;
+        const arcZ = d.baseZ + (t - 0.5) * d.jumpSpanZ * d.dirSign;
+        const arcX = d.baseX + Math.sin(t * Math.PI) * 1.1;
+
+        d.group.position.set(arcX, arcY, arcZ);
+
+        // Derivative of leap arc -> beak always leads upward, glides flat at apex, dives cleanly!
+        const dy = Math.cos(t * Math.PI) * Math.PI * d.jumpHeight;
+        const dz = d.jumpSpanZ * d.dirSign;
+        const pitch = Math.atan2(dy, Math.abs(dz));
+        d.group.rotation.y = d.dirSign < 0 ? 0 : Math.PI;
+        d.group.rotation.x = pitch;
+        d.group.rotation.z = Math.sin(t * Math.PI) * 0.14 * d.dirSign;
+
+        // Articulated tail fluke swim beat & slight crest arch
+        d.tailPivot.rotation.x = Math.sin(t * Math.PI * 5.0) * 0.36;
+
+        // Water exit/re-entry splash rings
+        const ringMat = d.splashRing.material as THREE.MeshBasicMaterial;
+        if (t < 0.22) {
+          const st = t / 0.22;
+          d.splashRing.visible = true;
+          d.splashRing.position.set(d.baseX, 0.08, d.baseZ - 0.5 * d.jumpSpanZ * d.dirSign);
+          d.splashRing.scale.setScalar(0.6 + st * 2.1);
+          ringMat.opacity = (1 - st) * 0.72;
+        } else if (t > 0.78) {
+          const st = (t - 0.78) / 0.22;
+          d.splashRing.visible = true;
+          d.splashRing.position.set(d.baseX, 0.08, d.baseZ + 0.5 * d.jumpSpanZ * d.dirSign);
+          d.splashRing.scale.setScalar(0.6 + st * 2.6);
+          ringMat.opacity = (1 - st) * 0.8;
+        } else {
+          d.splashRing.visible = false;
+        }
       } else {
         d.group.visible = false;
+        d.splashRing.visible = false;
       }
     }
   }
@@ -298,9 +459,18 @@ export function createEnvironment(): EnvironmentVisuals {
     birdMat.dispose();
     dolphinBodyGeo.dispose();
     dolphinBellyGeo.dispose();
-    dolphinFinGeo.dispose();
-    dolphinMat.dispose();
+    dolphinDorsalGeo.dispose();
+    dolphinFlipperGeo.dispose();
+    dolphinFlukeGeo.dispose();
+    dolphinEyeGeo.dispose();
+    splashRingGeo.dispose();
+    dolphinBackMat.dispose();
     dolphinBellyMat.dispose();
+    dolphinEyeMat.dispose();
+    splashRingMat.dispose();
+    for (const d of dolphins) {
+      (d.splashRing.material as THREE.Material).dispose();
+    }
   }
 
   return { group, update, dispose };

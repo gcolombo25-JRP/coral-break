@@ -1,10 +1,12 @@
 import { useEffect, useRef, useState } from 'react';
 import type { RealtimeChannel } from '@supabase/supabase-js';
+import Peer, { type DataConnection } from 'peerjs';
 import {
   Compass,
   Lock,
   Maximize2,
   RotateCcw,
+  RotateCw,
   Settings,
   Unlock,
   Waves,
@@ -20,11 +22,12 @@ import {
   type RemoteSensorPacket,
 } from '../input/IControllerInputProvider';
 import { LocalGyroInputProvider } from '../input/LocalGyroInputProvider';
+import { isLocalNetworkHost, makePeerHostId } from '../input/RemoteHub';
 import { isSupabaseConfigured, supabase } from '../lib/supabase';
 
 interface PhoneControllerViewProps {
   pin: string;
-  initialMode?: 'ws' | 'supabase' | 'auto';
+  initialMode?: 'ws' | 'peer' | 'supabase' | 'auto';
 }
 
 interface TelemetrySnapshot {
@@ -39,11 +42,24 @@ interface TelemetrySnapshot {
   txCount: number;
 }
 
-const SEND_INTERVAL_MS = 33; // ~30Hz balanced low latency + Supabase free-tier safety
+const SEND_INTERVAL_MS = 33; // ~30Hz balanced low latency
+
+function isStandaloneFullscreen(): boolean {
+  if (typeof window === 'undefined') return false;
+  const nav = window.navigator as Navigator & { standalone?: boolean };
+  return (
+    Boolean(document.fullscreenElement) ||
+    Boolean(nav.standalone) ||
+    window.matchMedia?.('(display-mode: fullscreen)').matches ||
+    window.matchMedia?.('(display-mode: standalone)').matches
+  );
+}
 
 export function PhoneControllerView({ pin, initialMode = 'auto' }: PhoneControllerViewProps) {
   const gyroRef = useRef<LocalGyroInputProvider | null>(null);
   const wsRef = useRef<WebSocket | null>(null);
+  const peerRef = useRef<Peer | null>(null);
+  const peerConnRef = useRef<DataConnection | null>(null);
   const chRef = useRef<RealtimeChannel | null>(null);
   const calRef = useRef<ControllerCalibration>(DEFAULT_CALIBRATION);
 
@@ -61,10 +77,10 @@ export function PhoneControllerView({ pin, initialMode = 'auto' }: PhoneControll
   const calSampleTimerRef = useRef<number | null>(null);
 
   const [cal, setCal] = useState<ControllerCalibration>(() => loadCalibration());
-  const [connState, setConnState] = useState<'connecting' | 'connected' | 'reconnecting'>(
+  const [connState, setConnState] = useState<'connecting' | 'connected' | 'reconnecting' | 'waiting'>(
     'connecting'
   );
-  const [transport, setTransport] = useState<'ws' | 'supabase'>('ws');
+  const [transport, setTransport] = useState<'ws' | 'peer' | 'supabase'>('ws');
   const [playerId, setPlayerId] = useState(1);
   const [permission, setPermission] = useState<GyroPermissionState>(() => {
     if (typeof window === 'undefined' || !('DeviceOrientationEvent' in window)) {
@@ -81,6 +97,10 @@ export function PhoneControllerView({ pin, initialMode = 'auto' }: PhoneControll
   const [locked, setLocked] = useState(false);
   const [showCal, setShowCal] = useState(false);
   const [calCountdown, setCalCountdown] = useState(false);
+  const [needsLaunchSplash, setNeedsLaunchSplash] = useState(() => !isStandaloneFullscreen());
+  const [isPortrait, setIsPortrait] = useState(() =>
+    typeof window !== 'undefined' ? window.innerHeight > window.innerWidth * 1.05 : false
+  );
   const [telemetry, setTelemetry] = useState<TelemetrySnapshot>({
     rollDeg: 0,
     pitchDeg: 0,
@@ -97,6 +117,28 @@ export function PhoneControllerView({ pin, initialMode = 'auto' }: PhoneControll
     calRef.current = cal;
     saveCalibration(cal);
   }, [cal]);
+
+  // Lock body scrolling & detect portrait orientation so mobile browser chrome collapses cleanly
+  useEffect(() => {
+    document.documentElement.classList.add('phone-ctrl-active');
+    document.body.classList.add('phone-ctrl-active');
+
+    const updateOrientation = () => {
+      setIsPortrait(window.innerHeight > window.innerWidth * 1.05);
+      // Scroll slightly to nudge older mobile browsers into collapsing address bar
+      window.scrollTo(0, 1);
+    };
+    updateOrientation();
+    window.addEventListener('resize', updateOrientation);
+    window.addEventListener('orientationchange', updateOrientation);
+
+    return () => {
+      document.documentElement.classList.remove('phone-ctrl-active');
+      document.body.classList.remove('phone-ctrl-active');
+      window.removeEventListener('resize', updateOrientation);
+      window.removeEventListener('orientationchange', updateOrientation);
+    };
+  }, []);
 
   // Keep screen awake while surfing
   useEffect(() => {
@@ -124,12 +166,11 @@ export function PhoneControllerView({ pin, initialMode = 'auto' }: PhoneControll
     };
   }, []);
 
-  // Init gyro provider & dual-transport relay
+  // Init gyro provider & triple-transport relay (WS / PeerJS WebRTC / Supabase)
   useEffect(() => {
     const gyro = new LocalGyroInputProvider();
     gyroRef.current = gyro;
 
-    // Non-iOS browsers allow immediate passive listening; iOS requires user gesture click
     const DOE =
       typeof window !== 'undefined' && 'DeviceOrientationEvent' in window
         ? (window.DeviceOrientationEvent as typeof DeviceOrientationEvent & {
@@ -161,7 +202,67 @@ export function PhoneControllerView({ pin, initialMode = 'auto' }: PhoneControll
       });
     };
 
-    const connectWs = (allowFallback: boolean) => {
+    const connectPeerJs = () => {
+      if (disposed) return;
+      setTransport('peer');
+      setConnState('connecting');
+      const hostId = makePeerHostId(pin);
+
+      try {
+        const peer = new Peer({ debug: 0 });
+        peerRef.current = peer;
+
+        const dialHost = () => {
+          if (disposed || peerRef.current !== peer) return;
+          const conn = peer.connect(hostId, { reliable: false });
+          peerConnRef.current = conn;
+
+          conn.on('open', () => {
+            if (peerConnRef.current !== conn) return;
+            setConnState('connected');
+          });
+
+          conn.on('data', (raw) => {
+            if (!raw || typeof raw !== 'object') return;
+            const msg = raw as Record<string, unknown>;
+            if (msg.type === 'assigned' && typeof msg.playerId === 'number') {
+              playerIdRef.current = msg.playerId;
+              setPlayerId(msg.playerId);
+            } else if (msg.type === 'haptic' && Array.isArray(msg.pattern)) {
+              navigator.vibrate?.(msg.pattern as number[]);
+            }
+          });
+
+          conn.on('close', () => {
+            if (peerConnRef.current !== conn || disposed) return;
+            setConnState('waiting');
+            reconnectTimer = window.setTimeout(dialHost, 2200);
+          });
+
+          conn.on('error', () => {
+            if (peerConnRef.current !== conn || disposed) return;
+            setConnState('waiting');
+          });
+        };
+
+        peer.on('open', dialHost);
+
+        peer.on('error', (err) => {
+          if (peerRef.current !== peer || disposed) return;
+          if (err.type === 'peer-unavailable') {
+            setConnState('waiting');
+            if (reconnectTimer !== null) clearTimeout(reconnectTimer);
+            reconnectTimer = window.setTimeout(dialHost, 2500);
+          } else {
+            setConnState('reconnecting');
+          }
+        });
+      } catch {
+        setConnState('reconnecting');
+      }
+    };
+
+    const connectWs = (allowCloudFallback: boolean) => {
       if (disposed) return;
       setTransport('ws');
       setConnState('connecting');
@@ -196,39 +297,40 @@ export function PhoneControllerView({ pin, initialMode = 'auto' }: PhoneControll
 
         ws.onerror = () => {
           if (wsRef.current !== ws) return;
-          if (!opened && allowFallback) {
+          if (!opened && allowCloudFallback) {
             ws.close();
-            connectSupabase();
           }
         };
 
         ws.onclose = () => {
           if (wsRef.current !== ws || disposed) return;
-          if (!opened && allowFallback) {
-            connectSupabase();
+          if (!opened && allowCloudFallback) {
+            if (isSupabaseConfigured) connectSupabase();
+            else connectPeerJs();
             return;
           }
           setConnState('reconnecting');
-          reconnectTimer = window.setTimeout(() => connectWs(false), 1800);
+          reconnectTimer = window.setTimeout(() => connectWs(false), 2000);
         };
       } catch {
-        if (allowFallback) connectSupabase();
+        if (allowCloudFallback) {
+          if (isSupabaseConfigured) connectSupabase();
+          else connectPeerJs();
+        }
       }
     };
 
-    const isLikelyLocal =
-      location.hostname === 'localhost' ||
-      location.hostname === '127.0.0.1' ||
-      /^192\.168\.|^10\.|^172\.(1[6-9]|2\d|3[0-1])\./.test(location.hostname);
-
-    if (initialMode === 'supabase') {
+    if (initialMode === 'peer') {
+      connectPeerJs();
+    } else if (initialMode === 'supabase') {
       connectSupabase();
     } else if (initialMode === 'ws') {
       connectWs(false);
-    } else if (!isLikelyLocal && isSupabaseConfigured) {
-      connectSupabase();
+    } else if (!isLocalNetworkHost()) {
+      if (isSupabaseConfigured) connectSupabase();
+      else connectPeerJs();
     } else {
-      connectWs(isSupabaseConfigured);
+      connectWs(true);
     }
 
     // 30Hz throttled sensor transmission loop
@@ -263,6 +365,9 @@ export function PhoneControllerView({ pin, initialMode = 'auto' }: PhoneControll
         let sent = false;
         if (wsRef.current?.readyState === WebSocket.OPEN) {
           wsRef.current.send(JSON.stringify(pkt));
+          sent = true;
+        } else if (peerConnRef.current?.open) {
+          peerConnRef.current.send(pkt);
           sent = true;
         } else if (chRef.current) {
           void chRef.current.send({ type: 'broadcast', event: 'sensor', payload: pkt });
@@ -307,6 +412,22 @@ export function PhoneControllerView({ pin, initialMode = 'auto' }: PhoneControll
         wsRef.current = null;
         old.close();
       }
+      if (peerConnRef.current) {
+        try {
+          peerConnRef.current.close();
+        } catch {
+          // ignore
+        }
+        peerConnRef.current = null;
+      }
+      if (peerRef.current) {
+        try {
+          peerRef.current.destroy();
+        } catch {
+          // ignore
+        }
+        peerRef.current = null;
+      }
       if (chRef.current && supabase) {
         const oldCh = chRef.current;
         chRef.current = null;
@@ -315,22 +436,40 @@ export function PhoneControllerView({ pin, initialMode = 'auto' }: PhoneControll
     };
   }, [pin, initialMode]);
 
-  const handleEnableGyro = async () => {
-    const res = await gyroRef.current?.requestPermissionAndStart();
-    if (res) setPermission(res);
-    navigator.vibrate?.(20);
-  };
-
-  const handleLandscapeFullscreen = async () => {
+  const requestFullscreenAndLandscape = async () => {
     try {
-      await document.documentElement.requestFullscreen?.();
+      const root = document.documentElement as HTMLElement & {
+        webkitRequestFullscreen?: () => Promise<void>;
+      };
+      if (!document.fullscreenElement) {
+        if (root.requestFullscreen) {
+          await root.requestFullscreen({ navigationUI: 'hide' } as FullscreenOptions);
+        } else if (root.webkitRequestFullscreen) {
+          await root.webkitRequestFullscreen();
+        }
+      }
       const orientation = window.screen?.orientation as ScreenOrientation & {
         lock?: (mode: string) => Promise<void>;
       };
       await orientation?.lock?.('landscape-primary');
     } catch {
-      // Orientation lock not supported on all mobile browsers
+      // Orientation lock or fullscreen API may be restricted on iOS Safari
     }
+  };
+
+  const handleLaunchFullscreen = async () => {
+    await requestFullscreenAndLandscape();
+    const res = await gyroRef.current?.requestPermissionAndStart();
+    if (res) setPermission(res);
+    gyroRef.current?.calibrateZero();
+    setNeedsLaunchSplash(false);
+    navigator.vibrate?.([18, 30, 18]);
+  };
+
+  const handleEnableGyro = async () => {
+    const res = await gyroRef.current?.requestPermissionAndStart();
+    if (res) setPermission(res);
+    navigator.vibrate?.(20);
   };
 
   const handleQuickZero = () => {
@@ -373,6 +512,19 @@ export function PhoneControllerView({ pin, initialMode = 'auto' }: PhoneControll
   const bubbleY = Math.max(-34, Math.min(34, telemetry.pitchNormalized * 34));
   const miniPhoneTransform = `perspective(155px) rotateX(${12 + telemetry.pitchDeg * 1.4}deg) rotateY(${telemetry.yawDeg * 1.15}deg) rotateZ(${telemetry.rollDeg * 1.45}deg)`;
 
+  const connLabel =
+    connState === 'connected'
+      ? transport === 'ws'
+        ? 'Wi-Fi 연결'
+        : transport === 'peer'
+        ? 'WebRTC 연결'
+        : '실시간 연결'
+      : connState === 'waiting'
+      ? 'PC 대기 중'
+      : connState === 'reconnecting'
+      ? '재연결 중'
+      : '연결 중';
+
   return (
     <main className="phone-ctrl-root" id="phone-controller">
       {/* Top Status Bar */}
@@ -381,17 +533,13 @@ export function PhoneControllerView({ pin, initialMode = 'auto' }: PhoneControll
           <span className="phone-slot-tag" id="phone-player-slot">
             P{playerId}
           </span>
-          <span className={`phone-conn-chip ${connState}`}>
+          <span className={`phone-conn-chip ${connState}`} id="phone-conn-chip">
             <Wifi size={13} />
-            {connState === 'connected'
-              ? transport === 'ws'
-                ? 'Wi-Fi 연결'
-                : '실시간 연결'
-              : connState === 'reconnecting'
-              ? '재연결 중'
-              : '연결 중'}
+            {connLabel}
           </span>
-          <span className="phone-tx-count">PIN {pin} · TX {telemetry.txCount}</span>
+          <span className="phone-tx-count">
+            PIN {pin} · TX {telemetry.txCount}
+          </span>
         </div>
 
         <div className="phone-ctrl-actions">
@@ -415,7 +563,7 @@ export function PhoneControllerView({ pin, initialMode = 'auto' }: PhoneControll
               </button>
               <button
                 className="phone-icon-btn"
-                onClick={handleLandscapeFullscreen}
+                onClick={requestFullscreenAndLandscape}
                 aria-label="전체화면 가로 고정"
               >
                 <Maximize2 size={15} />
@@ -570,6 +718,44 @@ export function PhoneControllerView({ pin, initialMode = 'auto' }: PhoneControll
           </button>
         </div>
       </div>
+
+      {/* 1-Tap Fullscreen + Landscape + Gyro Start Splash */}
+      {needsLaunchSplash && (
+        <div className="phone-launch-splash" id="phone-fullscreen-splash">
+          <div className="phone-launch-inner">
+            <div className="phone-launch-icon">
+              <Maximize2 size={32} />
+            </div>
+            <h2>CORAL BREAK 리모컨</h2>
+            <p>
+              터치 한 번으로 <strong>전체 화면 · 가로 고정 · 자이로 센서</strong>가 동시에 켜집니다
+            </p>
+            <button
+              id="btn-phone-fullscreen-start"
+              className="play-cta phone-launch-cta"
+              onClick={handleLaunchFullscreen}
+            >
+              전체 화면으로 시작
+            </button>
+            <button
+              id="btn-phone-skip-fullscreen"
+              className="phone-skip-link"
+              onClick={() => setNeedsLaunchSplash(false)}
+            >
+              현재 창에서 계속하기
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* Portrait Rotate Hint */}
+      {!needsLaunchSplash && isPortrait && (
+        <div className="phone-rotate-hint" id="phone-rotate-hint">
+          <RotateCw size={36} />
+          <strong>스마트폰을 가로로 돌려주세요</strong>
+          <span>가로 모드에서 전체 화면으로 조작할 수 있습니다</span>
+        </div>
+      )}
 
       {/* Calibration Modal Overlay */}
       {showCal && !locked && (

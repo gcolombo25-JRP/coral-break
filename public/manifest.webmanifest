@@ -1,0 +1,18 @@
+{
+  "name": "CORAL BREAK",
+  "short_name": "CORAL BREAK",
+  "description": "에메랄드빛 파도와 배럴을 가르는 3D 서핑 게임 & 무선 자이로 컨트롤러",
+  "start_url": "./",
+  "display": "fullscreen",
+  "orientation": "landscape",
+  "background_color": "#082f49",
+  "theme_color": "#082f49",
+  "icons": [
+    {
+      "src": "./favicon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any"
+    }
+  ]
+}

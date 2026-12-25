@@ -8,7 +8,9 @@ export function RootRouter() {
   const remoteParam = params.get('remote');
   const modeParam = params.get('mode');
   const initialMode =
-    modeParam === 'ws' || modeParam === 'supabase' ? modeParam : 'auto';
+    modeParam === 'ws' || modeParam === 'peer' || modeParam === 'supabase'
+      ? modeParam
+      : 'auto';
 
   const [manualPin, setManualPin] = useState<string | null>(null);
 

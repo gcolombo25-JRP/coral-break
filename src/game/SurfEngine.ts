@@ -44,6 +44,7 @@ import {
   type WaveSectionKind,
 } from './waveMath';
 import type { RemoteSlotInputProvider } from '../input/RemoteHub';
+import type { VirtualPhoneInputProvider } from '../input/VirtualPhoneInputProvider';
 
 type HudListener = (state: GameHudState) => void;
 
@@ -158,6 +159,7 @@ export class SurfEngine {
   private keys = new Set<string>();
   private touchInput = { left: false, right: false, crouch: false, pump: false };
   private remoteProvider: RemoteSlotInputProvider | null = null;
+  private virtualProvider: VirtualPhoneInputProvider | null = null;
   private remotePumpBoost = 0;
   private remoteSpinCooldown = 0;
 
@@ -463,6 +465,10 @@ export class SurfEngine {
 
   public attachRemoteProvider(provider: RemoteSlotInputProvider | null): void {
     this.remoteProvider = provider;
+  }
+
+  public attachVirtualProvider(provider: VirtualPhoneInputProvider | null): void {
+    this.virtualProvider = provider;
   }
 
   public triggerTrick(type: 'spin' | 'flip'): void {
@@ -925,8 +931,16 @@ export class SurfEngine {
     let remotePitch = 0;
     let remoteCrouch = false;
     let remotePumpHeld = false;
-    if (this.remoteProvider && this.remoteProvider.isActive()) {
-      const rIn = this.remoteProvider.sample();
+
+    const activeController =
+      this.remoteProvider && this.remoteProvider.isActive()
+        ? this.remoteProvider
+        : this.virtualProvider && this.virtualProvider.isActive()
+        ? this.virtualProvider
+        : null;
+
+    if (activeController) {
+      const rIn = activeController.sample();
       if (isPlaying) {
         remoteRoll = THREE.MathUtils.clamp(rIn.rollNormalized, -1, 1);
         remotePitch = THREE.MathUtils.clamp(rIn.pitchNormalized, -1, 1);

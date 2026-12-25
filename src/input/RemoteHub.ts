@@ -1,4 +1,5 @@
 import type { RealtimeChannel } from '@supabase/supabase-js';
+import Peer, { type DataConnection } from 'peerjs';
 import { isSupabaseConfigured, supabase } from '../lib/supabase';
 import {
   createEmptyControllerInput,
@@ -8,19 +9,26 @@ import {
   type RemoteTransportMode,
 } from './IControllerInputProvider';
 
+export type ActiveRemoteTransport = 'ws' | 'peer' | 'supabase' | 'offline';
+
 export interface RemoteHubStatus {
   pin: string;
-  transport: 'ws' | 'supabase' | 'offline';
+  transport: ActiveRemoteTransport;
   requestedMode: RemoteTransportMode;
   connected: boolean;
   count: number;
   slots: number[];
   supabaseAvailable: boolean;
+  detailMessage?: string;
 }
 
 type StatusListener = (status: RemoteHubStatus) => void;
 
 const PIN_STORAGE_KEY = 'coral_break_remote_pin_v1';
+
+export function makePeerHostId(pin: string): string {
+  return `coral-break-host-${pin.toLowerCase().replace(/[^a-z0-9]/g, '')}`;
+}
 
 export function getOrCreateRemotePin(forceNew = false): string {
   try {
@@ -34,6 +42,15 @@ export function getOrCreateRemotePin(forceNew = false): string {
   } catch {
     return String(1000 + Math.floor(Math.random() * 9000));
   }
+}
+
+export function isLocalNetworkHost(): boolean {
+  const h = location.hostname;
+  return (
+    h === 'localhost' ||
+    h === '127.0.0.1' ||
+    /^192\.168\.|^10\.|^172\.(1[6-9]|2\d|3[0-1])\./.test(h)
+  );
 }
 
 /**
@@ -109,9 +126,10 @@ export class RemoteSlotInputProvider {
 }
 
 /**
- * Dual-transport PC Host hub routing P1–P4 phone controllers:
- * - Local LAN: Vite `/ws-remote` WebSocket relay (low latency on same Wi-Fi)
- * - Cloud Deployment: Supabase Realtime Broadcast (`coral-break-remote-${pin}`)
+ * Triple-transport PC Host hub routing P1–P4 phone controllers:
+ * - Local LAN: Vite `/ws-remote` WebSocket relay (zero-setup same Wi-Fi)
+ * - Zero-config Cloud: PeerJS WebRTC direct P2P (works on Cloudflare Pages with ZERO env vars!)
+ * - Optional Cloud: Supabase Realtime Broadcast (`coral-break-remote-${pin}`) when configured
  */
 export class SurfRemoteHub {
   public readonly slots: [
@@ -128,11 +146,14 @@ export class SurfRemoteHub {
 
   private pin: string;
   private requestedMode: RemoteTransportMode = 'auto';
-  private activeTransport: 'ws' | 'supabase' | 'offline' = 'offline';
+  private activeTransport: ActiveRemoteTransport = 'offline';
   private connected = false;
   private connectedSlots: number[] = [];
+  private detailMessage = '';
 
   private ws: WebSocket | null = null;
+  private peer: Peer | null = null;
+  private peerConns = new Map<number, DataConnection>();
   private channel: RealtimeChannel | null = null;
   private supabaseSlotSeen = new Map<number, number>();
   private pruneTimer: number | null = null;
@@ -152,6 +173,7 @@ export class SurfRemoteHub {
       count: this.connectedSlots.length,
       slots: [...this.connectedSlots],
       supabaseAvailable: isSupabaseConfigured,
+      detailMessage: this.detailMessage || undefined,
     };
   }
 
@@ -165,8 +187,14 @@ export class SurfRemoteHub {
 
   public start(mode: RemoteTransportMode = 'auto'): void {
     this.requestedMode = mode;
+    this.detailMessage = '';
     this.teardownConnections();
     if (this.disposed) return;
+
+    if (mode === 'peer') {
+      this.startPeerJs();
+      return;
+    }
 
     if (mode === 'supabase') {
       this.startSupabase();
@@ -178,16 +206,15 @@ export class SurfRemoteHub {
       return;
     }
 
-    // Auto: on static cloud hosts without /ws-remote (e.g. pages.dev), prefer Supabase when configured
-    const isLikelyLocalDev =
-      location.hostname === 'localhost' ||
-      location.hostname === '127.0.0.1' ||
-      /^192\.168\.|^10\.|^172\.(1[6-9]|2\d|3[0-1])\./.test(location.hostname);
-
-    if (!isLikelyLocalDev && isSupabaseConfigured) {
+    // Auto mode:
+    // - On local dev/LAN: try /ws-remote first; fallback -> Supabase (if configured) -> PeerJS WebRTC
+    // - On static cloud hosts (e.g. pages.dev): Supabase (if configured) -> PeerJS WebRTC P2P
+    if (isLocalNetworkHost()) {
+      this.startWebSocket(true);
+    } else if (isSupabaseConfigured) {
       this.startSupabase();
     } else {
-      this.startWebSocket(isSupabaseConfigured);
+      this.startPeerJs();
     }
   }
 
@@ -203,12 +230,21 @@ export class SurfRemoteHub {
   public sendHostEvent(evt: RemoteHostEvent): void {
     if (this.activeTransport === 'ws' && this.ws?.readyState === WebSocket.OPEN) {
       this.ws.send(JSON.stringify(evt));
+    } else if (this.activeTransport === 'peer') {
+      if (evt.playerId && evt.playerId > 0) {
+        const c = this.peerConns.get(evt.playerId);
+        if (c?.open) c.send(evt);
+      } else {
+        for (const c of this.peerConns.values()) {
+          if (c.open) c.send(evt);
+        }
+      }
     } else if (this.activeTransport === 'supabase' && this.channel) {
       void this.channel.send({ type: 'broadcast', event: 'host_event', payload: evt });
     }
   }
 
-  private startWebSocket(fallbackToSupabase: boolean): void {
+  private startWebSocket(allowFallback: boolean): void {
     const wsProto = location.protocol === 'https:' ? 'wss:' : 'ws:';
     const url = `${wsProto}//${location.host}/ws-remote?role=host&pin=${encodeURIComponent(this.pin)}`;
     let opened = false;
@@ -218,12 +254,14 @@ export class SurfRemoteHub {
       this.ws = ws;
       this.activeTransport = 'ws';
       this.connected = false;
+      this.detailMessage = '로컬 Wi-Fi 중계 연결 중...';
       this.emitStatus();
 
       ws.onopen = () => {
         if (this.ws !== ws) return;
         opened = true;
         this.connected = true;
+        this.detailMessage = '';
         this.emitStatus();
       };
 
@@ -245,33 +283,140 @@ export class SurfRemoteHub {
       };
 
       ws.onerror = () => {
-        if (this.ws !== ws) return;
-        if (!opened && fallbackToSupabase) {
-          this.teardownConnections();
-          this.startSupabase();
-        }
+        if (this.ws !== ws || opened || !allowFallback) return;
+        this.fallbackToCloud();
       };
 
       ws.onclose = () => {
         if (this.ws !== ws) return;
         this.connected = false;
         this.connectedSlots = [];
-        if (!opened && fallbackToSupabase) {
-          this.teardownConnections();
-          this.startSupabase();
+        if (!opened && allowFallback) {
+          this.fallbackToCloud();
         } else {
           this.activeTransport = 'offline';
+          this.detailMessage = '로컬 중계 연결이 끊겼습니다.';
           this.emitStatus();
         }
       };
     } catch {
-      if (fallbackToSupabase) {
-        this.startSupabase();
+      if (allowFallback) {
+        this.fallbackToCloud();
       } else {
         this.activeTransport = 'offline';
         this.connected = false;
+        this.detailMessage = '로컬 Wi-Fi 중계를 열 수 없습니다.';
         this.emitStatus();
       }
+    }
+  }
+
+  private fallbackToCloud(): void {
+    this.teardownConnections();
+    if (isSupabaseConfigured) {
+      this.startSupabase();
+    } else {
+      this.startPeerJs();
+    }
+  }
+
+  private startPeerJs(): void {
+    this.activeTransport = 'peer';
+    this.connected = false;
+    this.detailMessage = 'WebRTC 시그널링 서버 연결 중...';
+    this.emitStatus();
+
+    const hostId = makePeerHostId(this.pin);
+    try {
+      const peer = new Peer(hostId, {
+        debug: 0,
+      });
+      this.peer = peer;
+
+      peer.on('open', () => {
+        if (this.peer !== peer) return;
+        this.connected = true;
+        this.detailMessage = '';
+        this.emitStatus();
+      });
+
+      peer.on('connection', (conn) => {
+        if (this.peer !== peer) {
+          conn.close();
+          return;
+        }
+        let assignedSlot = 0;
+        for (let s = 1; s <= 4; s++) {
+          if (!this.peerConns.has(s)) {
+            assignedSlot = s;
+            break;
+          }
+        }
+        if (assignedSlot === 0) {
+          conn.close();
+          return;
+        }
+        this.peerConns.set(assignedSlot, conn);
+
+        const refreshSlots = () => {
+          this.connectedSlots = Array.from(this.peerConns.keys()).sort((a, b) => a - b);
+          this.emitStatus();
+        };
+
+        conn.on('open', () => {
+          conn.send({ type: 'assigned', playerId: assignedSlot, hostPresent: true });
+          refreshSlots();
+        });
+
+        conn.on('data', (raw) => {
+          if (!raw || typeof raw !== 'object') return;
+          const msg = raw as Record<string, unknown>;
+          if (msg.type === 'sensor') {
+            this.slots[assignedSlot - 1].ingestPacket(msg as unknown as RemoteSensorPacket);
+          }
+        });
+
+        const drop = () => {
+          if (this.peerConns.get(assignedSlot) === conn) {
+            this.peerConns.delete(assignedSlot);
+            this.slots[assignedSlot - 1].reset();
+            refreshSlots();
+          }
+        };
+
+        conn.on('close', drop);
+        conn.on('error', drop);
+      });
+
+      peer.on('error', (err) => {
+        if (this.peer !== peer) return;
+        if (err.type === 'unavailable-id') {
+          this.detailMessage = 'PIN이 이미 사용 중입니다. 새 PIN을 생성하세요.';
+          this.connected = false;
+          this.emitStatus();
+        } else {
+          this.detailMessage = `WebRTC 연결 오류 (${err.type})`;
+          this.connected = false;
+          this.emitStatus();
+        }
+      });
+
+      peer.on('disconnected', () => {
+        if (this.peer !== peer || this.disposed) return;
+        this.connected = false;
+        this.detailMessage = '시그널링 재연결 중...';
+        this.emitStatus();
+        try {
+          peer.reconnect();
+        } catch {
+          // ignore
+        }
+      });
+    } catch {
+      this.activeTransport = 'offline';
+      this.connected = false;
+      this.detailMessage = 'WebRTC P2P 초기화에 실패했습니다.';
+      this.emitStatus();
     }
   }
 
@@ -279,6 +424,7 @@ export class SurfRemoteHub {
     if (!supabase || !isSupabaseConfigured) {
       this.activeTransport = 'offline';
       this.connected = false;
+      this.detailMessage = 'Supabase 환경 변수가 없어 WebRTC P2P를 사용하세요.';
       this.emitStatus();
       return;
     }
@@ -289,6 +435,7 @@ export class SurfRemoteHub {
     this.channel = ch;
     this.activeTransport = 'supabase';
     this.connected = false;
+    this.detailMessage = 'Supabase 채널 연결 중...';
     this.emitStatus();
 
     ch.on('broadcast', { event: 'sensor' }, ({ payload }) => {
@@ -305,6 +452,7 @@ export class SurfRemoteHub {
     }).subscribe((status) => {
       if (this.channel !== ch) return;
       this.connected = status === 'SUBSCRIBED';
+      this.detailMessage = this.connected ? '' : 'Supabase 채널 재연결 중...';
       this.emitStatus();
     });
 
@@ -340,6 +488,23 @@ export class SurfRemoteHub {
       this.ws = null;
       try {
         old.close();
+      } catch {
+        // ignore
+      }
+    }
+    for (const conn of this.peerConns.values()) {
+      try {
+        conn.close();
+      } catch {
+        // ignore
+      }
+    }
+    this.peerConns.clear();
+    if (this.peer) {
+      const oldPeer = this.peer;
+      this.peer = null;
+      try {
+        oldPeer.destroy();
       } catch {
         // ignore
       }

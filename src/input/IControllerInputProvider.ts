@@ -1,6 +1,6 @@
 export type GyroPermissionState = 'unknown' | 'granted' | 'denied' | 'unsupported';
 
-export type RemoteTransportMode = 'auto' | 'ws' | 'supabase';
+export type RemoteTransportMode = 'auto' | 'ws' | 'peer' | 'supabase';
 
 export interface PulseEvent {
   /** One-shot trigger strength (0..1). Consumers MUST reset to 0 after consuming once! */

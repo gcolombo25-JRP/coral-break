@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import QRCode from 'qrcode';
 import { Check, Copy, RefreshCw, Smartphone, Wifi, X } from 'lucide-react';
 import type { RemoteTransportMode } from '../input/IControllerInputProvider';
-import type { RemoteHubStatus } from '../input/RemoteHub';
+import { isLocalNetworkHost, type RemoteHubStatus } from '../input/RemoteHub';
 
 interface RemotePairingModalProps {
   status: RemoteHubStatus;
@@ -25,11 +25,7 @@ export function RemotePairingModal({
   // Fetch PC LAN IPv4 addresses from Vite dev/preview relay for QR scanning
   useEffect(() => {
     let active = true;
-    const isLocalHost =
-      location.hostname === 'localhost' ||
-      location.hostname === '127.0.0.1' ||
-      /^192\.168\.|^10\.|^172\.(1[6-9]|2\d|3[0-1])\./.test(location.hostname);
-    if (!isLocalHost) return;
+    if (!isLocalNetworkHost()) return;
 
     fetch('/api/local-ip', { cache: 'no-store' })
       .then((res) => (res.ok ? res.json() : null))
@@ -54,6 +50,8 @@ export function RemotePairingModal({
     const modeQuery =
       status.transport === 'supabase'
         ? '&mode=supabase'
+        : status.transport === 'peer'
+        ? '&mode=peer'
         : status.transport === 'ws'
         ? '&mode=ws'
         : '';
@@ -84,6 +82,8 @@ export function RemotePairingModal({
   const transportLabel =
     status.transport === 'ws'
       ? '로컬 Wi-Fi (WSS)'
+      : status.transport === 'peer'
+      ? 'WebRTC 직결 (P2P)'
       : status.transport === 'supabase'
       ? 'Supabase 실시간'
       : '오프라인';
@@ -144,11 +144,15 @@ export function RemotePairingModal({
           </div>
 
           <div className="remote-info-col">
-            <div className="remote-status-chip">
+            <div className="remote-status-chip" id="remote-transport-chip">
               <Wifi size={14} color={status.connected ? '#08b3a8' : '#f59e0b'} />
               <span>{transportLabel}</span>
               <span className={`status-dot ${status.connected ? 'online' : ''}`} />
             </div>
+
+            {status.detailMessage && (
+              <div className="remote-detail-note">{status.detailMessage}</div>
+            )}
 
             <div className="remote-slots-row" aria-label="컨트롤러 슬롯 상태">
               {[1, 2, 3, 4].map((slot) => {
@@ -187,10 +191,16 @@ export function RemotePairingModal({
             <div className="remote-field">
               <span>중계 모드</span>
               <div className="remote-mode-tabs">
-                {(['auto', 'ws', 'supabase'] as const).map((mode) => {
+                {(['auto', 'peer', 'ws', 'supabase'] as const).map((mode) => {
                   const disabled = mode === 'supabase' && !status.supabaseAvailable;
                   const label =
-                    mode === 'auto' ? '자동' : mode === 'ws' ? '로컬 Wi-Fi' : '클라우드';
+                    mode === 'auto'
+                      ? '자동'
+                      : mode === 'peer'
+                      ? 'WebRTC'
+                      : mode === 'ws'
+                      ? '로컬 Wi-Fi'
+                      : 'Supabase';
                   return (
                     <button
                       key={mode}
