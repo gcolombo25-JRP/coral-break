@@ -254,6 +254,39 @@ button {
   background: rgba(11, 58, 72, 0.25);
 }
 
+.section-chip {
+  font-weight: 800;
+  color: #087f8c;
+}
+
+.section-chip.jacking {
+  color: #0ea5e9;
+}
+
+.section-chip.barrel {
+  color: #059669;
+}
+
+.section-chip.closeout {
+  color: #e85d3f;
+}
+
+.section-chip.shoulder {
+  color: #2d6270;
+}
+
+.whitewater-pill {
+  padding: 6px 12px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.88);
+  color: #0b3a48;
+  border: 1px solid rgba(14, 165, 233, 0.45);
+  box-shadow: 0 6px 18px rgba(7, 74, 89, 0.16);
+  font-size: 12px;
+  font-weight: 800;
+  animation: swellPulse 0.9s ease-in-out infinite;
+}
+
 .hearts-pill {
   padding: 8px 12px;
   gap: 6px;
@@ -341,6 +374,39 @@ button {
   border-radius: 999px;
   background: linear-gradient(90deg, #ffe37a, #fff);
   transition: width 0.08s linear;
+}
+
+.swell-indicator {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 16px;
+  border-radius: 999px;
+  color: #fff;
+  font-family: var(--font-display);
+  font-size: 13px;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  border: 1px solid rgba(255, 255, 255, 0.58);
+  box-shadow: 0 10px 26px rgba(7, 74, 89, 0.3);
+  animation: popIn 0.25s cubic-bezier(0.22, 1, 0.36, 1), swellPulse 1.6s ease-in-out infinite;
+}
+
+.swell-indicator.incoming {
+  background: linear-gradient(135deg, rgba(255, 140, 66, 0.9), rgba(255, 107, 74, 0.92));
+}
+
+.swell-indicator.active {
+  background: linear-gradient(135deg, rgba(14, 165, 233, 0.9), rgba(8, 179, 168, 0.92));
+}
+
+@keyframes swellPulse {
+  0%, 100% {
+    transform: scale(1);
+  }
+  50% {
+    transform: scale(1.04);
+  }
 }
 
 .trick-toast {

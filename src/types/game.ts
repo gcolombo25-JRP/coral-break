@@ -45,4 +45,8 @@ export interface GameHudState {
   muted: boolean;
   boardSkin: BoardSkinId;
   isNewBest: boolean;
+  swellPhase: 'calm' | 'incoming' | 'active' | 'receding';
+  swellBoost: number; // 0..1 active big swell intensity
+  waveSection: 'shoulder' | 'jacking' | 'peeling' | 'barrel' | 'closeout';
+  inWhitewater: boolean;
 }

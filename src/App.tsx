@@ -45,6 +45,18 @@ const INITIAL_HUD: GameHudState = {
   muted: false,
   boardSkin: 'coral',
   isNewBest: false,
+  swellPhase: 'calm',
+  swellBoost: 0,
+  waveSection: 'peeling',
+  inWhitewater: false,
+};
+
+const SECTION_LABELS: Record<GameHudState['waveSection'], string> = {
+  shoulder: '오픈 숄더',
+  jacking: '피크 잭업!',
+  peeling: '피킹 포켓',
+  barrel: '할로우 배럴',
+  closeout: '클로즈아웃! 펌핑',
 };
 
 const CAMERA_LABELS: Record<GameHudState['cameraMode'], string> = {
@@ -153,7 +165,16 @@ export function App() {
                 <span>SET {hud.waveSet}</span>
                 <span className="dot-sep" />
                 <span>{hud.setName}</span>
+                <span className="dot-sep" />
+                <span className={`section-chip ${hud.waveSection}`} id="hud-wave-section">
+                  {SECTION_LABELS[hud.waveSection]}
+                </span>
               </div>
+              {hud.inWhitewater && (
+                <div className="whitewater-pill" id="hud-whitewater">
+                  화이트워터 · 펌핑(↑)
+                </div>
+              )}
             </div>
 
             <div className="hud-cluster">
@@ -200,8 +221,17 @@ export function App() {
             </div>
           </div>
 
-          {/* Center Barrel Progress & Trick Popups */}
+          {/* Center Barrel Progress, Big Swell & Trick Popups */}
           <div className="hud-center-float">
+            {(hud.swellPhase === 'incoming' || hud.swellPhase === 'active') && (
+              <div className={`swell-indicator ${hud.swellPhase}`} id="swell-indicator">
+                <Waves size={15} />
+                <span>
+                  {hud.swellPhase === 'incoming' ? 'BIG SWELL 접근 중!' : 'BIG SWELL 라이딩'}
+                </span>
+              </div>
+            )}
+
             {hud.inBarrel && (
               <div className="barrel-indicator" id="barrel-indicator">
                 <Waves size={16} />

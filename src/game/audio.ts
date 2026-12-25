@@ -7,6 +7,10 @@ export class SurfAudioEngine {
   private masterGain: GainNode | null = null;
   private surfFilter: BiquadFilterNode | null = null;
   private surfGain: GainNode | null = null;
+  private rumbleFilter: BiquadFilterNode | null = null;
+  private rumbleGain: GainNode | null = null;
+  private lipFilter: BiquadFilterNode | null = null;
+  private lipGain: GainNode | null = null;
   private muted = false;
   private unlocked = false;
 
@@ -59,6 +63,44 @@ export class SurfAudioEngine {
       this.surfGain.connect(this.masterGain);
       surfSrc.start();
 
+      // Deep ocean sub-rumble layer responding to wave height, surge & Big Swell
+      const rumbleSrc = this.ctx.createBufferSource();
+      rumbleSrc.buffer = noiseBuffer;
+      rumbleSrc.loop = true;
+      rumbleSrc.playbackRate.value = 0.42;
+
+      this.rumbleFilter = this.ctx.createBiquadFilter();
+      this.rumbleFilter.type = 'lowpass';
+      this.rumbleFilter.frequency.value = 95;
+      this.rumbleFilter.Q.value = 1.6;
+
+      this.rumbleGain = this.ctx.createGain();
+      this.rumbleGain.gain.value = 0.14;
+
+      rumbleSrc.connect(this.rumbleFilter);
+      this.rumbleFilter.connect(this.rumbleGain);
+      this.rumbleGain.connect(this.masterGain);
+      rumbleSrc.start();
+
+      // Airy lip-crash / spray hiss layer responding to curling lip intensity
+      const lipSrc = this.ctx.createBufferSource();
+      lipSrc.buffer = noiseBuffer;
+      lipSrc.loop = true;
+      lipSrc.playbackRate.value = 1.32;
+
+      this.lipFilter = this.ctx.createBiquadFilter();
+      this.lipFilter.type = 'bandpass';
+      this.lipFilter.frequency.value = 1150;
+      this.lipFilter.Q.value = 0.65;
+
+      this.lipGain = this.ctx.createGain();
+      this.lipGain.gain.value = 0.05;
+
+      lipSrc.connect(this.lipFilter);
+      this.lipFilter.connect(this.lipGain);
+      this.lipGain.connect(this.masterGain);
+      lipSrc.start();
+
       this.unlocked = true;
     } catch {
       // Ignore audio errors on restricted devices
@@ -72,13 +114,71 @@ export class SurfAudioEngine {
     }
   }
 
-  public updateAmbiance(inBarrel: boolean, speedRatio: number, paused: boolean): void {
+  public updateAmbiance(
+    inBarrel: boolean,
+    speedRatio: number,
+    paused: boolean,
+    waveEnergy = 0,
+    surgeFactor = 0,
+    lipBreak = 0
+  ): void {
     if (!this.ctx || !this.surfFilter || !this.surfGain) return;
     const now = this.ctx.currentTime;
-    const targetFreq = paused ? 220 : inBarrel ? 260 : 480 + speedRatio * 420;
-    const targetGain = paused ? 0.08 : inBarrel ? 0.44 : 0.2 + speedRatio * 0.14;
+    const clampedEnergy = Math.max(0, Math.min(1, waveEnergy));
+    const clampedSurge = Math.max(0, Math.min(1, surgeFactor));
+    const clampedLip = Math.max(0, Math.min(1, lipBreak));
+
+    const targetFreq = paused
+      ? 220
+      : inBarrel
+      ? 250 + clampedSurge * 80 + clampedEnergy * 60
+      : 470 + speedRatio * 420 + clampedSurge * 140 + clampedLip * 160;
+    const targetGain = paused
+      ? 0.08
+      : inBarrel
+      ? 0.42 + clampedEnergy * 0.1
+      : 0.2 + speedRatio * 0.12 + clampedEnergy * 0.08;
     this.surfFilter.frequency.setTargetAtTime(targetFreq, now, 0.14);
     this.surfGain.gain.setTargetAtTime(targetGain, now, 0.14);
+
+    if (this.rumbleFilter && this.rumbleGain) {
+      const rumbleFreq = paused ? 65 : 78 + clampedEnergy * 68 + clampedSurge * 36 + (inBarrel ? 28 : 0);
+      const rumbleVol = paused ? 0.03 : 0.1 + clampedEnergy * 0.2 + clampedSurge * 0.1 + (inBarrel ? 0.14 : 0);
+      this.rumbleFilter.frequency.setTargetAtTime(rumbleFreq, now, 0.18);
+      this.rumbleGain.gain.setTargetAtTime(rumbleVol, now, 0.18);
+    }
+
+    if (this.lipFilter && this.lipGain) {
+      const lipFreq = paused ? 700 : 950 + clampedLip * 1150 + speedRatio * 420;
+      const lipVol = paused ? 0.01 : 0.03 + clampedLip * 0.14 + (inBarrel ? 0.08 : 0);
+      this.lipFilter.frequency.setTargetAtTime(lipFreq, now, 0.12);
+      this.lipGain.gain.setTargetAtTime(lipVol, now, 0.12);
+    }
+  }
+
+  public playSwellWarning(): void {
+    if (!this.ctx || !this.masterGain || this.muted) return;
+    const now = this.ctx.currentTime;
+    const osc = this.ctx.createOscillator();
+    const gain = this.ctx.createGain();
+    osc.type = 'triangle';
+    osc.frequency.setValueAtTime(68, now);
+    osc.frequency.exponentialRampToValueAtTime(104, now + 0.9);
+    osc.frequency.exponentialRampToValueAtTime(58, now + 1.65);
+    gain.gain.setValueAtTime(0.001, now);
+    gain.gain.linearRampToValueAtTime(0.22, now + 0.45);
+    gain.gain.exponentialRampToValueAtTime(0.001, now + 1.7);
+    osc.connect(gain);
+    gain.connect(this.masterGain);
+    osc.start(now);
+    osc.stop(now + 1.75);
+    this.splashBurst(0.65, 340, 0.2);
+  }
+
+  public playLipCrash(intensity = 0.7): void {
+    if (!this.ctx || !this.masterGain || this.muted) return;
+    const clamped = Math.max(0.2, Math.min(1, intensity));
+    this.splashBurst(0.28 + clamped * 0.18, 420 + clamped * 520, 0.1 + clamped * 0.12);
   }
 
   public playShell(combo: number): void {

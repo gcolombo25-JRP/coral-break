@@ -51,7 +51,7 @@ export function createParticleSystem(): ParticleSystem {
   geo.setAttribute('color', new THREE.BufferAttribute(colors, 3));
   geo.setAttribute('aSize', new THREE.BufferAttribute(sizes, 1));
 
-  // Crisp circular soft puff sprite shader
+  // Soft sunlit feathered water-spray mist shader
   const mat = new THREE.ShaderMaterial({
     transparent: true,
     depthWrite: false,
@@ -62,17 +62,22 @@ export function createParticleSystem(): ParticleSystem {
       void main() {
         vColor = color;
         vec4 mv = modelViewMatrix * vec4(position, 1.0);
-        gl_PointSize = aSize * (220.0 / max(1.0, -mv.z));
+        gl_PointSize = aSize * (250.0 / max(1.0, -mv.z));
         gl_Position = projectionMatrix * mv;
       }
     `,
     fragmentShader: /* glsl */ `
       varying vec3 vColor;
       void main() {
-        float d = length(gl_PointCoord - vec2(0.5));
+        vec2 uv = gl_PointCoord - vec2(0.5);
+        float d = length(uv);
         if (d > 0.5) discard;
-        float alpha = smoothstep(0.5, 0.12, d) * 0.88;
-        gl_FragColor = vec4(vColor, alpha);
+        // Soft feathery backlit spray halo with bright sparkling mist core
+        float soft = pow(max(0.0, 1.0 - d * 2.0), 1.85);
+        float core = smoothstep(0.32, 0.04, d) * 0.45;
+        float alpha = clamp((soft * 0.72 + core), 0.0, 0.85);
+        vec3 col = mix(vec3(0.84, 0.98, 1.0), vColor, smoothstep(0.45, 0.08, d));
+        gl_FragColor = vec4(col, alpha);
       }
     `,
   });
