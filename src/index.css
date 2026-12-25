@@ -285,6 +285,36 @@ button {
   font-size: 12px;
   font-weight: 800;
   animation: swellPulse 0.9s ease-in-out infinite;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.whitewater-pill.danger-pill {
+  background: rgba(255, 241, 242, 0.94);
+  color: #9f1239;
+  border-color: rgba(244, 63, 94, 0.55);
+}
+
+.whitewater-pill.fade-pill {
+  background: rgba(240, 249, 255, 0.9);
+  color: #336578;
+  border-color: rgba(14, 116, 144, 0.35);
+}
+
+.pressure-bar {
+  width: 44px;
+  height: 5px;
+  border-radius: 999px;
+  background: rgba(159, 18, 57, 0.18);
+  overflow: hidden;
+}
+
+.pressure-bar-fill {
+  display: block;
+  height: 100%;
+  border-radius: inherit;
+  background: linear-gradient(90deg, #fb7185, #e11d48);
 }
 
 .hearts-pill {

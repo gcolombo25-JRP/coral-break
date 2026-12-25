@@ -49,6 +49,8 @@ const INITIAL_HUD: GameHudState = {
   swellBoost: 0,
   waveSection: 'peeling',
   inWhitewater: false,
+  waveCatchPressure: 0,
+  waveFadeAmount: 0,
 };
 
 const SECTION_LABELS: Record<GameHudState['waveSection'], string> = {
@@ -173,6 +175,22 @@ export function App() {
               {hud.inWhitewater && (
                 <div className="whitewater-pill" id="hud-whitewater">
                   화이트워터 · 펌핑(↑)
+                </div>
+              )}
+              {hud.waveCatchPressure > 0.25 && (
+                <div className="whitewater-pill danger-pill" id="hud-wave-overtake">
+                  파도 덮침 주의! · 가속(↑)
+                  <span className="pressure-bar">
+                    <span
+                      className="pressure-bar-fill"
+                      style={{ width: `${Math.round(hud.waveCatchPressure * 100)}%` }}
+                    />
+                  </span>
+                </div>
+              )}
+              {hud.waveFadeAmount > 0.25 && hud.waveCatchPressure <= 0.25 && (
+                <div className="whitewater-pill fade-pill" id="hud-wave-fade">
+                  파도가 사그라듭니다 · 펌핑(↑)
                 </div>
               )}
             </div>

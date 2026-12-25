@@ -49,4 +49,6 @@ export interface GameHudState {
   swellBoost: number; // 0..1 active big swell intensity
   waveSection: 'shoulder' | 'jacking' | 'peeling' | 'barrel' | 'closeout';
   inWhitewater: boolean;
+  waveCatchPressure: number; // 0..1 big wave overtaking a slow/stalled surfer
+  waveFadeAmount: number;    // 0..1 gentle wave subsiding beneath a slow surfer
 }

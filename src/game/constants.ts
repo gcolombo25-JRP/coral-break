@@ -55,8 +55,8 @@ export const BEST_SCORE_STORAGE_KEY = 'coral_break_best_score_v1';
 // Wave geometry bounds (parametric u in [0, 1])
 export const WAVE_Z_MIN = -95; // Far ahead down the line
 export const WAVE_Z_MAX = 24;  // Behind the camera
-export const WAVE_SEGMENTS_U = 44;
-export const WAVE_SEGMENTS_Z = 96;
+export const WAVE_SEGMENTS_U = 40;
+export const WAVE_SEGMENTS_Z = 84;
 export const SURFER_U_MIN = 0.08;
 export const SURFER_U_MAX = 0.68; // Upper face right below the curling lip
 
@@ -65,8 +65,8 @@ export const WAVE_SEAM_X = -15.0;
 export const OUTER_OCEAN_MIN_X = -240.0;
 export const OUTER_OCEAN_Z_MIN = -220.0;
 export const OUTER_OCEAN_Z_MAX = 40.0;
-export const OUTER_OCEAN_SEGMENTS_X = 48;
-export const OUTER_OCEAN_SEGMENTS_Z = 104;
+export const OUTER_OCEAN_SEGMENTS_X = 36;
+export const OUTER_OCEAN_SEGMENTS_Z = 76;
 
 // Periodic Big Swell event tuning (seconds)
 export const BIG_SWELL_FIRST_DELAY = 18;

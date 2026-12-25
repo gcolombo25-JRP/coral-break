@@ -37,8 +37,10 @@ import {
   isSurferInBarrel,
   sampleWaveNormal,
   sampleWavePoint,
+  sampleWaveSurface,
   type WaveBreakProfile,
   type WaveEvalParams,
+  type WaveSampleOut,
   type WaveSectionKind,
 } from './waveMath';
 
@@ -134,6 +136,12 @@ export class SurfEngine {
   private collapseStrength = 0.82;
   private inWhitewater = false;
   private whitewaterAmount = 0;
+  // Slow/stall wave dynamics: big waves overtake & crash; gentle waves subside & flatten
+  private waveCatchPressure = 0;
+  private waveFadeAmount = 0;
+  private overtakeWarnCooldown = 0;
+  private fadeWarnCooldown = 0;
+  private overtakeSprayTimer = 0;
   private toastId = 1;
   private trickToast: TrickToast | null = null;
   private toastTimer = 0;
@@ -173,6 +181,32 @@ export class SurfEngine {
   private _targetQuat = new THREE.Quaternion();
   private _entityPos = new THREE.Vector3();
   private _entityNormal = new THREE.Vector3();
+  private _buoyNose = new THREE.Vector3();
+  private _buoyTail = new THREE.Vector3();
+  private _surfSample: WaveSampleOut = {
+    pos: new THREE.Vector3(),
+    normal: new THREE.Vector3(0, 1, 0),
+    barrel: 0,
+    pitch: 0,
+    collapse: 0,
+    foam: 0,
+    insideBarrel: false,
+  };
+  private _entitySample: WaveSampleOut = {
+    pos: new THREE.Vector3(),
+    normal: new THREE.Vector3(0, 1, 0),
+    barrel: 0,
+    pitch: 0,
+    collapse: 0,
+    foam: 0,
+    insideBarrel: false,
+  };
+
+  // Performance controls (adaptive DPR & pause idle render skip)
+  private currentDpr = 1;
+  private dprDowngraded = false;
+  private slowFrameTime = 0;
+  private pauseNeedsRender = false;
 
   constructor(container: HTMLElement, onHudUpdate: HudListener) {
     this.container = container;
@@ -186,9 +220,10 @@ export class SurfEngine {
       this.bestScore = 0;
     }
 
-    // Renderer tuned for bright coastal colors
+    // Renderer tuned for bright coastal colors with balanced initial DPR cap
     this.renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
-    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+    this.currentDpr = Math.min(window.devicePixelRatio || 1, 1.5);
+    this.renderer.setPixelRatio(this.currentDpr);
     this.renderer.setSize(container.clientWidth || window.innerWidth, container.clientHeight || window.innerHeight);
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
     this.renderer.toneMappingExposure = 1.08;
@@ -247,6 +282,7 @@ export class SurfEngine {
     window.addEventListener('resize', this.handleResize);
     window.addEventListener('keydown', this.handleKeyDown);
     window.addEventListener('keyup', this.handleKeyUp);
+    window.addEventListener('blur', this.handleWindowBlur);
 
     // Kick off render loop
     this.lastTimestamp = performance.now();
@@ -256,15 +292,25 @@ export class SurfEngine {
 
   private getWaveParams(): WaveEvalParams {
     const activeSet = WAVE_SETS[Math.min(this.waveSet - 1, WAVE_SETS.length - 1)];
+    const fadeScale = 1 - this.waveFadeAmount * 0.48;
+    const overtakeBoost = this.waveCatchPressure * 0.24;
     this._waveParams.travelDist = this.travelDist;
     this._waveParams.time = this.elapsedTime;
-    this._waveParams.waveHeight = activeSet.waveHeight * (1 + this.swellBoost * BIG_SWELL_HEIGHT_BOOST);
-    this._waveParams.barrelStrength = (this.waveSet >= 2 ? 1.08 : 0.96) * (1 + this.swellBoost * 0.08);
+    this._waveParams.waveHeight =
+      activeSet.waveHeight * (1 + this.swellBoost * BIG_SWELL_HEIGHT_BOOST + overtakeBoost) * fadeScale;
+    this._waveParams.barrelStrength =
+      (this.waveSet >= 2 ? 1.08 : 0.96) *
+      (1 + this.swellBoost * 0.08 + overtakeBoost * 0.6) *
+      (1 - this.waveFadeAmount * 0.65);
     this._waveParams.swellBoost = this.swellBoost;
     this._waveParams.peelZ = this.peelZ;
     this._waveParams.peelWidth = this.peelWidth;
-    this._waveParams.sectionEnergy = this.sectionEnergy;
-    this._waveParams.collapseStrength = this.collapseStrength;
+    this._waveParams.sectionEnergy = this.sectionEnergy * (1 - this.waveFadeAmount * 0.28);
+    this._waveParams.collapseStrength = THREE.MathUtils.clamp(
+      this.collapseStrength + this.waveCatchPressure * 0.45 - this.waveFadeAmount * 0.35,
+      0.15,
+      1.0
+    );
     return this._waveParams;
   }
 
@@ -320,6 +366,10 @@ export class SurfEngine {
     this.collapseStrength = 0.82;
     this.inWhitewater = false;
     this.whitewaterAmount = 0;
+    this.waveCatchPressure = 0;
+    this.waveFadeAmount = 0;
+    this.overtakeWarnCooldown = 0;
+    this.fadeWarnCooldown = 0;
     this.sprayCurtainTimer = 0;
     this.chaseSprayTimer = 0;
     this.soupSprayTimer = 0;
@@ -339,10 +389,13 @@ export class SurfEngine {
   public togglePause(): void {
     if (this.phase === 'playing') {
       this.phase = 'paused';
+      this.keys.clear();
+      this.pauseNeedsRender = true;
       this.audio.updateAmbiance(false, 0, true, 0, 0, 0);
       this.emitHud();
     } else if (this.phase === 'paused') {
       this.phase = 'playing';
+      this.pauseNeedsRender = false;
       this.lastTimestamp = performance.now();
       this.emitHud();
     }
@@ -365,6 +418,10 @@ export class SurfEngine {
     this.collapseStrength = 0.8;
     this.inWhitewater = false;
     this.whitewaterAmount = 0;
+    this.waveCatchPressure = 0;
+    this.waveFadeAmount = 0;
+    this.overtakeWarnCooldown = 0;
+    this.fadeWarnCooldown = 0;
     this.cameraRoll = 0;
     this.fovKick = 0;
     this.trickToast = null;
@@ -413,16 +470,16 @@ export class SurfEngine {
 
   private handleKeyDown = (e: KeyboardEvent): void => {
     const code = e.code;
-    if (['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'Space'].includes(code)) {
+    if (['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'Space', 'KeyP', 'Escape'].includes(code)) {
       e.preventDefault();
     }
 
     this.audio.unlock();
-    const isRepeat = this.keys.has(code);
+    const isRepeat = e.repeat || this.keys.has(code);
     this.keys.add(code);
 
     if (code === 'Escape' || code === 'KeyP') {
-      if (this.phase === 'playing' || this.phase === 'paused') {
+      if (!e.repeat && (this.phase === 'playing' || this.phase === 'paused')) {
         this.togglePause();
       }
       return;
@@ -464,12 +521,17 @@ export class SurfEngine {
     this.keys.delete(e.code);
   };
 
+  private handleWindowBlur = (): void => {
+    this.keys.clear();
+  };
+
   private handleResize = (): void => {
     const w = this.container.clientWidth || window.innerWidth;
     const h = Math.max(1, this.container.clientHeight || window.innerHeight);
     this.camera.aspect = w / h;
     this.camera.updateProjectionMatrix();
     this.renderer.setSize(w, h);
+    if (this.phase === 'paused') this.pauseNeedsRender = true;
   };
 
   // ---- Gameplay Actions ----
@@ -514,13 +576,25 @@ export class SurfEngine {
     const bigLaunch = isSurgeLip || isCloseoutEscape;
     this.particles.burst({
       pos: this._wavePos,
-      count: bigLaunch ? 26 : 16,
-      speed: bigLaunch ? 9.2 : 7.5,
-      spread: bigLaunch ? 1.4 : 1.1,
+      count: bigLaunch ? 18 : 11,
+      speed: bigLaunch ? 8.8 : 7.0,
+      spread: bigLaunch ? 1.35 : 1.05,
       upward: bigLaunch ? 1.08 : 0.9,
-      life: bigLaunch ? 0.7 : 0.55,
-      size: bigLaunch ? 0.64 : 0.55,
+      life: bigLaunch ? 0.72 : 0.55,
+      size: bigLaunch ? 0.68 : 0.54,
       color: bigLaunch ? 0xd9ffff : 0xf4ffff,
+      kind: 'foam',
+    });
+    this.particles.burst({
+      pos: this._wavePos,
+      count: bigLaunch ? 14 : 9,
+      speed: bigLaunch ? 9.8 : 8.2,
+      spread: 1.25,
+      upward: 1.22,
+      life: 0.65,
+      size: 0.34,
+      color: 0xe6ffff,
+      kind: 'drop',
     });
   }
 
@@ -625,11 +699,31 @@ export class SurfEngine {
     this.rafId = requestAnimationFrame(this.loop);
     const rawDt = (timestamp - this.lastTimestamp) / 1000;
     this.lastTimestamp = timestamp;
-    const dt = Math.min(rawDt, 0.05);
+    const dt = Math.min(Math.max(rawDt, 0), 0.05);
 
     if (this.phase === 'paused') {
-      this.renderer.render(this.scene, this.camera);
+      if (this.pauseNeedsRender) {
+        this.pauseNeedsRender = false;
+        this.renderer.render(this.scene, this.camera);
+      }
       return;
+    }
+
+    // Adaptive DPR downscale under sustained slow frame rate (< ~31 fps)
+    if (!this.dprDowngraded && this.currentDpr > 1.05 && this.phase === 'playing') {
+      if (rawDt > 0.032 && rawDt < 0.25) {
+        this.slowFrameTime += rawDt;
+        if (this.slowFrameTime >= 1.5) {
+          this.dprDowngraded = true;
+          this.currentDpr = 1.0;
+          this.renderer.setPixelRatio(1.0);
+          const w = this.container.clientWidth || window.innerWidth;
+          const h = Math.max(1, this.container.clientHeight || window.innerHeight);
+          this.renderer.setSize(w, h);
+        }
+      } else {
+        this.slowFrameTime = Math.max(0, this.slowFrameTime - rawDt * 0.5);
+      }
     }
 
     this.elapsedTime += dt;
@@ -657,6 +751,7 @@ export class SurfEngine {
             this.setName = WAVE_SETS[i].name;
             this.showToast(`SET ${this.waveSet} · ${this.setName}`, 250);
             this.addScore(250);
+            this.audio.playSetUp();
           }
           break;
         }
@@ -873,10 +968,60 @@ export class SurfEngine {
       if (this.inWhitewater) {
         this.cameraShake = Math.max(this.cameraShake, this.whitewaterAmount * 0.22);
       }
+
+      // Dynamic stall response: big waves overtake & crash; gentle waves subside & flatten
+      if (this.overtakeWarnCooldown > 0) this.overtakeWarnCooldown -= dt;
+      if (this.fadeWarnCooldown > 0) this.fadeWarnCooldown -= dt;
+
+      const stallPace = activeSet.baseSpeed * 0.8;
+      const slowRatio = THREE.MathUtils.clamp((stallPace - this.speed) / 5.5, 0, 1);
+      const isSlowOrStalled = !this.airborne && (stall || slowRatio > 0.12);
+      const isPowerfulWave =
+        this.waveSection === 'barrel' ||
+        this.waveSection === 'closeout' ||
+        this.waveSection === 'jacking' ||
+        this.swellBoost > 0.24 ||
+        this.sectionEnergy >= 1.04;
+
+      if (isSlowOrStalled && isPowerfulWave) {
+        const riseRate = 0.26 + slowRatio * 0.45 + (stall ? 0.22 : 0) + this.swellBoost * 0.12;
+        this.waveCatchPressure = Math.min(1, this.waveCatchPressure + dt * riseRate);
+        this.waveFadeAmount = Math.max(0, this.waveFadeAmount - dt * 0.85);
+        // Active breaking lip surges ominously forward toward the stalled surfer!
+        this.peelZ = THREE.MathUtils.lerp(this.peelZ, 0.2, Math.min(1, dt * (1.2 + this.waveCatchPressure * 2.2)));
+        this.cameraShake = Math.max(this.cameraShake, this.waveCatchPressure * 0.28);
+        if (this.waveCatchPressure > 0.35 && this.overtakeWarnCooldown <= 0) {
+          this.overtakeWarnCooldown = 2.6;
+          this.audio.playWaveOvertakeWarning();
+          this.dropletTimer = Math.max(this.dropletTimer, 0.5);
+        }
+        if (this.waveCatchPressure >= 1.0 && this.invulnTimer <= 0) {
+          this.waveCatchPressure = 0;
+          this.peelZ = 14.5;
+          this.speed = activeSet.baseSpeed + 2.5;
+          this.audio.playLipCrash(1.0);
+          this.handleWipeoutHit(this._wavePos, '파도에 덮쳤어요!');
+        }
+      } else if (isSlowOrStalled && !isPowerfulWave) {
+        const fadeRate = 0.3 + slowRatio * 0.34 + (stall ? 0.16 : 0);
+        this.waveFadeAmount = Math.min(0.95, this.waveFadeAmount + dt * fadeRate);
+        this.waveCatchPressure = Math.max(0, this.waveCatchPressure - dt * 0.75);
+        if (this.waveFadeAmount > 0.38 && this.fadeWarnCooldown <= 0) {
+          this.fadeWarnCooldown = 3.8;
+          this.audio.playWaveFade();
+        }
+      } else {
+        // Pumping / riding fast recovers wave height and escapes overtaking lip
+        const recoverRate = pump ? 1.05 : 0.58;
+        this.waveCatchPressure = Math.max(0, this.waveCatchPressure - dt * recoverRate);
+        this.waveFadeAmount = Math.max(0, this.waveFadeAmount - dt * recoverRate);
+      }
     } else {
       // Game over: gentle deceleration coast
       this.speed = THREE.MathUtils.lerp(this.speed, 6, dt * 1.8);
       this.lean = THREE.MathUtils.lerp(this.lean, 0, dt * 4);
+      this.waveCatchPressure = Math.max(0, this.waveCatchPressure - dt * 0.8);
+      this.waveFadeAmount = THREE.MathUtils.lerp(this.waveFadeAmount, 0.25, dt * 0.4);
     }
 
     // Move ocean forward
@@ -915,13 +1060,25 @@ export class SurfEngine {
         sampleWavePoint(this.surferU, 0, waveParams, this._wavePos);
         this.particles.burst({
           pos: this._wavePos,
-          count: 20,
-          speed: 7.2,
+          count: 14,
+          speed: 6.8,
           spread: 1.25,
           upward: 0.72,
-          life: 0.5,
-          size: 0.52,
-          color: 0xffffff,
+          life: 0.55,
+          size: 0.58,
+          color: 0xf6ffff,
+          kind: 'foam',
+        });
+        this.particles.burst({
+          pos: this._wavePos,
+          count: 14,
+          speed: 8.6,
+          spread: 1.35,
+          upward: 1.05,
+          life: 0.62,
+          size: 0.32,
+          color: 0xdcfcff,
+          kind: 'drop',
         });
 
         if (isPlaying && this.airTricksCount > 0) {
@@ -965,13 +1122,36 @@ export class SurfEngine {
           sampleWavePoint(this.surferU, 0, waveParams, this._wavePos);
           this.particles.burst({
             pos: this._wavePos,
-            count: 28,
-            speed: 9.0,
-            spread: 1.4,
-            upward: 1.0,
-            life: 0.7,
-            size: 0.55,
+            count: 20,
+            speed: 8.8,
+            spread: 1.45,
+            upward: 1.05,
+            life: 0.78,
+            size: 0.62,
             color: 0xffe47a,
+            kind: 'spark',
+          });
+          this.particles.burst({
+            pos: this._wavePos,
+            count: 14,
+            speed: 9.2,
+            spread: 1.3,
+            upward: 0.9,
+            life: 0.65,
+            size: 0.42,
+            color: 0xd9ffff,
+            kind: 'drop',
+          });
+          this.particles.burst({
+            pos: this._wavePos,
+            count: 10,
+            speed: 6.4,
+            spread: 1.5,
+            upward: 0.65,
+            life: 0.72,
+            size: 0.78,
+            color: 0xe6ffff,
+            kind: 'mist',
           });
         }
         this.barrelProgress = 0;
@@ -990,13 +1170,19 @@ export class SurfEngine {
       }
     }
 
-    // 5. Place surfer flush on the 3D curling wave surface
-    sampleWavePoint(this.surferU, 0, waveParams, this._wavePos);
-    sampleWaveNormal(this.surferU, 0, waveParams, this._waveNormal);
+    // 5. Place surfer flush on the 3D curling wave surface (3-point buoyancy average, zero GC)
+    sampleWaveSurface(this.surferU, 0, waveParams, this._surfSample);
+    sampleWavePoint(this.surferU, -1.05, waveParams, this._buoyNose);
+    sampleWavePoint(this.surferU, 1.05, waveParams, this._buoyTail);
+
+    this._wavePos.copy(this._surfSample.pos);
+    const avgY = this._surfSample.pos.y * 0.5 + (this._buoyNose.y + this._buoyTail.y) * 0.25;
+    this._waveNormal.copy(this._surfSample.normal);
+    if (this._waveNormal.y < 0) this._waveNormal.negate();
 
     this.surfer.root.position.set(
       this._wavePos.x,
-      this._wavePos.y + this.airOffset,
+      avgY + this.airOffset,
       this._wavePos.z
     );
 
@@ -1018,25 +1204,39 @@ export class SurfEngine {
       invulnBlink: this.invulnTimer > 0,
     });
 
-    // 6. Ambient spray, crashing lip spray curtain & chasing whitewater particles
+    // 6. Ambient spray, crashing lip spray curtain, chasing whitewater & overtake surf particles
     this.sprayTimer += dt;
     if (!this.airborne && this.sprayTimer >= 0.045) {
       this.sprayTimer = 0;
       const carvingHard = Math.abs(this.lean) > 0.35;
       this.particles.burst({
         pos: this._wavePos,
-        count: carvingHard ? 4 : 2,
-        speed: carvingHard ? 5.4 : 3.2,
+        count: carvingHard ? 3 : 2,
+        speed: carvingHard ? 5.8 : 3.4,
         spread: 0.95,
-        upward: 0.72,
-        life: 0.38,
-        size: carvingHard ? 0.44 : 0.32,
+        upward: 0.78,
+        life: 0.42,
+        size: carvingHard ? 0.36 : 0.28,
         color: this.inBarrel ? 0xd9ffff : 0xffffff,
+        kind: carvingHard ? 'drop' : 'mist',
       });
+      if (carvingHard) {
+        this.particles.burst({
+          pos: this._wavePos,
+          count: 2,
+          speed: 4.2,
+          spread: 1.1,
+          upward: 0.55,
+          life: 0.48,
+          size: 0.52,
+          color: 0xf0ffff,
+          kind: 'mist',
+        });
+      }
     }
 
     this.lipMistTimer += dt;
-    if (this.lipMistTimer >= 0.07) {
+    if (this.lipMistTimer >= 0.075) {
       this.lipMistTimer = 0;
       const mistZ = -4 - Math.random() * 34;
       const bf = sampleWavePoint(0.95, mistZ, waveParams, this._lipPos);
@@ -1044,19 +1244,20 @@ export class SurfEngine {
         this.particles.burst({
           pos: this._lipPos,
           count: 2,
-          speed: 3.6 + this.swellBoost * 1.4,
+          speed: 3.4 + this.swellBoost * 1.4,
           spread: 1.15,
           upward: 0.42,
-          life: 0.56,
-          size: 0.66 + this.swellBoost * 0.14,
+          life: 0.62,
+          size: 0.72 + this.swellBoost * 0.14,
           color: 0xf4ffff,
+          kind: 'mist',
         });
       }
     }
 
     // Concentrated downward Spray Curtain focused right at the live pitching peelZ front!
     this.sprayCurtainTimer += dt;
-    if (this.sprayCurtainTimer >= 0.048) {
+    if (this.sprayCurtainTimer >= 0.052) {
       this.sprayCurtainTimer = 0;
       for (let k = 0; k < 2; k++) {
         const curtainZ = this.peelZ + (Math.random() - 0.5) * 14.0;
@@ -1067,13 +1268,14 @@ export class SurfEngine {
         if (power > 0.35 && curtainZ > -58 && curtainZ < 18) {
           this.particles.burst({
             pos: this._curtainPos,
-            count: power > 0.72 ? 5 : 3,
-            speed: 5.0 + power * 2.8 + this.swellBoost * 1.8,
+            count: power > 0.72 ? 4 : 2,
+            speed: 4.8 + power * 2.6 + this.swellBoost * 1.6,
             spread: 1.45,
-            upward: -0.4,
-            life: 0.52,
-            size: 0.62 + power * 0.28,
+            upward: -0.35,
+            life: 0.56,
+            size: 0.64 + power * 0.24,
             color: 0xecfeff,
+            kind: 'foam',
           });
         }
       }
@@ -1081,7 +1283,7 @@ export class SurfEngine {
 
     // Chasing whitewater boiling mist along collapsed face behind peelZ
     this.chaseSprayTimer += dt;
-    if (this.chaseSprayTimer >= 0.055) {
+    if (this.chaseSprayTimer >= 0.06) {
       this.chaseSprayTimer = 0;
       const chaseZ = this.peelZ + 2.0 + Math.random() * 12.0;
       const chaseU = 0.16 + Math.random() * 0.45;
@@ -1091,13 +1293,14 @@ export class SurfEngine {
         if (this.inBarrel || this._breakProfile.collapse > 0.35) {
           this.particles.burst({
             pos: this._chasePos,
-            count: this.inBarrel || this._breakProfile.collapse > 0.7 ? 4 : 2,
-            speed: 4.0 + this.swellBoost * 1.5,
+            count: this.inBarrel || this._breakProfile.collapse > 0.7 ? 3 : 2,
+            speed: 3.8 + this.swellBoost * 1.4,
             spread: 1.3,
-            upward: 0.6,
-            life: 0.48,
-            size: 0.76 + this.swellBoost * 0.18,
+            upward: 0.58,
+            life: 0.52,
+            size: 0.78 + this.swellBoost * 0.16,
             color: 0xffffff,
+            kind: 'foam',
           });
         }
       }
@@ -1105,18 +1308,49 @@ export class SurfEngine {
 
     // Heavy spray splashing over the surfer when engulfed by whitewater soup
     this.soupSprayTimer += dt;
-    if (this.inWhitewater && this.soupSprayTimer >= 0.05) {
+    if (this.inWhitewater && this.soupSprayTimer >= 0.055) {
       this.soupSprayTimer = 0;
       this.dropletTimer = Math.max(this.dropletTimer, 0.35);
       this.particles.burst({
         pos: this._wavePos,
-        count: 4,
+        count: 3,
         speed: 5.8 + this.whitewaterAmount * 2.5,
         spread: 1.5,
         upward: 0.85,
-        life: 0.42,
-        size: 0.65,
+        life: 0.48,
+        size: 0.66,
         color: 0xfaffff,
+        kind: 'foam',
+      });
+      this.particles.burst({
+        pos: this._wavePos,
+        count: 2,
+        speed: 6.4,
+        spread: 1.4,
+        upward: 0.95,
+        life: 0.45,
+        size: 0.32,
+        color: 0xdffeff,
+        kind: 'drop',
+      });
+    }
+
+    // Menacing engulfing spray pouring forward when a big wave is overtaking a slow surfer!
+    this.overtakeSprayTimer += dt;
+    if (this.waveCatchPressure > 0.25 && this.overtakeSprayTimer >= 0.065) {
+      this.overtakeSprayTimer = 0;
+      sampleWavePoint(0.76, this.peelZ, waveParams, this._curtainPos);
+      this.particles.burst({
+        pos: this._curtainPos,
+        count: 4,
+        speed: 6.2 + this.waveCatchPressure * 3.0,
+        spread: 1.6,
+        upward: 0.35,
+        life: 0.55,
+        size: 0.82,
+        color: 0xf5ffff,
+        kind: 'foam',
+        velX: -3.2,
       });
     }
 
@@ -1153,8 +1387,10 @@ export class SurfEngine {
         if (e.u > 0.62 || e.u < 0.14) e.swimSpeed *= -1;
       }
 
-      sampleWavePoint(e.u, e.z, waveParams, this._entityPos);
-      sampleWaveNormal(e.u, e.z, waveParams, this._entityNormal);
+      sampleWaveSurface(e.u, e.z, waveParams, this._entitySample);
+      this._entityPos.copy(this._entitySample.pos);
+      this._entityNormal.copy(this._entitySample.normal);
+      if (this._entityNormal.y < 0) this._entityNormal.negate();
 
       const bob = e.kind === 'shell' || e.kind === 'ring' ? Math.sin(this.elapsedTime * 3.5 + e.phase) * 0.18 : 0;
       e.mesh.position.set(this._entityPos.x, this._entityPos.y + e.airOffset + bob, this._entityPos.z);
@@ -1186,12 +1422,24 @@ export class SurfEngine {
             this.particles.burst({
               pos: e.mesh.position,
               count: 14,
-              speed: 6.5,
-              spread: 1.2,
+              speed: 6.2,
+              spread: 1.25,
               upward: 0.9,
-              life: 0.45,
-              size: 0.42,
+              life: 0.56,
+              size: 0.56,
               color: 0xffd24a,
+              kind: 'spark',
+            });
+            this.particles.burst({
+              pos: e.mesh.position,
+              count: 6,
+              speed: 5.5,
+              spread: 1.0,
+              upward: 0.8,
+              life: 0.45,
+              size: 0.28,
+              color: 0xfff5c2,
+              kind: 'drop',
             });
           } else if (e.kind === 'ring') {
             e.collected = true;
@@ -1202,13 +1450,25 @@ export class SurfEngine {
             this.audio.playRing();
             this.particles.burst({
               pos: e.mesh.position,
-              count: 22,
-              speed: 8.0,
-              spread: 1.4,
-              upward: 0.8,
-              life: 0.6,
-              size: 0.48,
+              count: 18,
+              speed: 7.8,
+              spread: 1.45,
+              upward: 0.85,
+              life: 0.68,
+              size: 0.64,
               color: 0x3bf0e8,
+              kind: 'spark',
+            });
+            this.particles.burst({
+              pos: e.mesh.position,
+              count: 10,
+              speed: 6.8,
+              spread: 1.35,
+              upward: 0.9,
+              life: 0.58,
+              size: 0.36,
+              color: 0xd9ffff,
+              kind: 'drop',
             });
           } else if (this.invulnTimer <= 0) {
             // Hazard wipeout hit
@@ -1261,28 +1521,54 @@ export class SurfEngine {
       false,
       waveEnergy,
       surgeHere,
-      lipBreak
+      lipBreak,
+      this.waveFadeAmount,
+      this.waveCatchPressure
     );
   }
 
-  private handleWipeoutHit(pos: THREE.Vector3): void {
+  private handleWipeoutHit(pos: THREE.Vector3, message = '스플래시! 주의하세요'): void {
     this.lives -= 1;
     this.combo = 1;
     this.comboTimer = 0;
-    this.invulnTimer = 1.9;
-    this.wipeoutFlashTimer = 0.28;
-    this.cameraShake = 0.85;
+    this.invulnTimer = 2.0;
+    this.wipeoutFlashTimer = 0.32;
+    this.dropletTimer = Math.max(this.dropletTimer, 1.1);
+    this.cameraShake = 0.92;
     this.audio.playWipeout();
 
     this.particles.burst({
       pos,
-      count: 30,
-      speed: 8.8,
+      count: 20,
+      speed: 8.2,
+      spread: 1.55,
+      upward: 0.95,
+      life: 0.72,
+      size: 0.8,
+      color: 0xf4ffff,
+      kind: 'foam',
+    });
+    this.particles.burst({
+      pos,
+      count: 18,
+      speed: 10.2,
       spread: 1.5,
-      upward: 1.0,
-      life: 0.65,
-      size: 0.65,
-      color: 0xffffff,
+      upward: 1.18,
+      life: 0.7,
+      size: 0.38,
+      color: 0xd9fbff,
+      kind: 'drop',
+    });
+    this.particles.burst({
+      pos,
+      count: 14,
+      speed: 5.2,
+      spread: 1.35,
+      upward: 0.65,
+      life: 0.95,
+      size: 0.42,
+      color: 0xbff7ff,
+      kind: 'bubble',
     });
 
     if (this.lives <= 0) {
@@ -1290,7 +1576,7 @@ export class SurfEngine {
       this.showToast('와이프아웃!', 0);
       this.emitHud();
     } else {
-      this.showToast('스플래시! 주의하세요', 0);
+      this.showToast(message, 0);
     }
   }
 
@@ -1307,13 +1593,13 @@ export class SurfEngine {
     let targetFov = 58;
 
     if (this.cameraMode === 'barrel') {
-      offsetX = -3.4;
+      offsetX = -3.9;
       offsetY = 2.05;
-      offsetZ = 7.2;
-      lookX = sx + 2.1;
-      lookY = sy + 1.1;
-      lookZ = -16;
-      targetFov = 66;
+      offsetZ = 8.4;
+      lookX = sx + 2.2;
+      lookY = sy + 1.15;
+      lookZ = -17;
+      targetFov = 65;
     } else if (this.cameraMode === 'classic') {
       offsetX = -8.4;
       offsetY = 5.4;
@@ -1324,14 +1610,14 @@ export class SurfEngine {
       targetFov = 54;
     }
 
-    // Dynamic camera glides right inside the emerald tube!
+    // Dynamic camera glides right inside the emerald tube without clipping the lip!
     if (this.cameraMode === 'dynamic' && this.inBarrel) {
-      offsetX = -2.4;
-      offsetY = 1.65;
-      offsetZ = 7.0;
-      lookX = sx + 1.8;
+      offsetX = -3.1;
+      offsetY = 1.78;
+      offsetZ = 8.0;
+      lookX = sx + 2.0;
       lookY = sy + 1.25;
-      targetFov = 68;
+      targetFov = 66;
     }
 
     // Subtle FoV kick from speed, wave surge, Big Swell & lip jumps
@@ -1366,8 +1652,11 @@ export class SurfEngine {
     this.camera.lookAt(this._camTarget);
     this.cameraRoll = THREE.MathUtils.lerp(this.cameraRoll, targetRoll, Math.min(1, dt * 5.2));
     this.camera.rotateZ(this.cameraRoll);
-    this.camera.fov = THREE.MathUtils.lerp(this.camera.fov, targetFov, Math.min(1, dt * 4.6));
-    this.camera.updateProjectionMatrix();
+    const nextFov = THREE.MathUtils.lerp(this.camera.fov, targetFov, Math.min(1, dt * 4.6));
+    if (Math.abs(nextFov - this.camera.fov) > 0.005) {
+      this.camera.fov = nextFov;
+      this.camera.updateProjectionMatrix();
+    }
   }
 
   private emitHud(): void {
@@ -1400,6 +1689,8 @@ export class SurfEngine {
       swellBoost: this.swellBoost,
       waveSection: this.waveSection,
       inWhitewater: this.inWhitewater,
+      waveCatchPressure: this.waveCatchPressure,
+      waveFadeAmount: this.waveFadeAmount,
     });
   }
 
@@ -1408,6 +1699,7 @@ export class SurfEngine {
     window.removeEventListener('resize', this.handleResize);
     window.removeEventListener('keydown', this.handleKeyDown);
     window.removeEventListener('keyup', this.handleKeyUp);
+    window.removeEventListener('blur', this.handleWindowBlur);
 
     this.clearEntities();
     this.waveVisuals.dispose();

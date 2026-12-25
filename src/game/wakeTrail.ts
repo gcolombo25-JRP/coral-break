@@ -26,6 +26,7 @@ interface TrailSample {
 
 /**
  * Dynamic foaming wake ribbon that trails along the exact 3D curling wave surface behind the surfer.
+ * Reuses pooled TrailSample objects with zero per-frame allocations.
  */
 export function createWakeTrail(): WakeTrailVisuals {
   const samples: TrailSample[] = [];
@@ -56,9 +57,12 @@ export function createWakeTrail(): WakeTrailVisuals {
     }
   }
 
+  const posAttr = new THREE.BufferAttribute(positions, 3);
+  const alphaAttr = new THREE.BufferAttribute(alphas, 1);
+
   const geometry = new THREE.BufferGeometry();
-  geometry.setAttribute('position', new THREE.BufferAttribute(positions, 3));
-  geometry.setAttribute('aAlpha', new THREE.BufferAttribute(alphas, 1));
+  geometry.setAttribute('position', posAttr);
+  geometry.setAttribute('aAlpha', alphaAttr);
   geometry.setAttribute('uv', new THREE.BufferAttribute(uvs, 2));
   geometry.setIndex(indices);
 
@@ -109,6 +113,8 @@ export function createWakeTrail(): WakeTrailVisuals {
       samples[i].width = 0.25;
       samples[i].alpha = 0;
     }
+    alphas.fill(0);
+    alphaAttr.needsUpdate = true;
   }
 
   function update({
@@ -127,34 +133,44 @@ export function createWakeTrail(): WakeTrailVisuals {
     waveParams: WaveEvalParams;
   }) {
     // Advance existing trail points backward with the moving water
+    const dz = speed * dt;
+    const dw = dt * 1.45;
+    const da = dt * 1.15;
     for (let i = 0; i < TRAIL_POINTS; i++) {
-      samples[i].z += speed * dt;
-      samples[i].width += dt * 1.45;
-      samples[i].alpha = Math.max(0, samples[i].alpha - dt * 1.15);
+      const s = samples[i];
+      s.z += dz;
+      s.width += dw;
+      s.alpha = Math.max(0, s.alpha - da);
     }
 
-    // Push a fresh sample at the tail of the board
+    // Recycle tail TrailSample object in-place (zero GC allocation!)
     pushTimer += dt;
     if (pushTimer >= 0.025) {
       pushTimer = 0;
-      samples.pop();
-      samples.unshift({
-        u,
-        z: 0.75,
-        width: 0.36 + Math.abs(lean) * 0.42,
-        alpha: airborne ? 0 : 0.95,
-      });
+      const recycled = samples.pop()!;
+      recycled.u = u;
+      recycled.z = 0.75;
+      recycled.width = 0.36 + Math.abs(lean) * 0.42;
+      recycled.alpha = airborne ? 0 : 0.95;
+      samples.unshift(recycled);
     } else if (!airborne) {
-      samples[0].u = u;
-      samples[0].z = 0.75;
-      samples[0].alpha = 0.95;
+      const head = samples[0];
+      head.u = u;
+      head.z = 0.75;
+      head.alpha = 0.95;
     }
 
-    const posAttr = geometry.getAttribute('position') as THREE.BufferAttribute;
-    const alphaAttr = geometry.getAttribute('aAlpha') as THREE.BufferAttribute;
-
+    let anyVisible = false;
     for (let i = 0; i < TRAIL_POINTS; i++) {
       const s = samples[i];
+      const i2 = i * 2;
+      if (s.alpha <= 0.005) {
+        alphas[i2] = 0;
+        alphas[i2 + 1] = 0;
+        continue;
+      }
+
+      anyVisible = true;
       sampleWavePoint(s.u, s.z, waveParams, _p);
       sampleWaveNormal(s.u, s.z, waveParams, _n);
 
@@ -163,13 +179,20 @@ export function createWakeTrail(): WakeTrailVisuals {
       _side.crossVectors(_forward, _n).normalize();
       const halfW = s.width * 0.5;
 
-      posAttr.setXYZ(i * 2, _p.x - _side.x * halfW, _p.y - _side.y * halfW, _p.z - _side.z * halfW);
-      posAttr.setXYZ(i * 2 + 1, _p.x + _side.x * halfW, _p.y + _side.y * halfW, _p.z + _side.z * halfW);
-      alphaAttr.setX(i * 2, s.alpha);
-      alphaAttr.setX(i * 2 + 1, s.alpha);
+      const pIdx = i2 * 3;
+      positions[pIdx] = _p.x - _side.x * halfW;
+      positions[pIdx + 1] = _p.y - _side.y * halfW;
+      positions[pIdx + 2] = _p.z - _side.z * halfW;
+      positions[pIdx + 3] = _p.x + _side.x * halfW;
+      positions[pIdx + 4] = _p.y + _side.y * halfW;
+      positions[pIdx + 5] = _p.z + _side.z * halfW;
+      alphas[i2] = s.alpha;
+      alphas[i2 + 1] = s.alpha;
     }
 
-    posAttr.needsUpdate = true;
+    if (anyVisible) {
+      posAttr.needsUpdate = true;
+    }
     alphaAttr.needsUpdate = true;
   }
 

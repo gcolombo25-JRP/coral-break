@@ -31,9 +31,83 @@ export interface WaveSample {
 }
 
 /**
+ * Zero-allocation unified surface sample output buffer.
+ * Mirrors the GPU vertex shader math 1:1 with zero readback.
+ */
+export interface WaveSampleOut {
+  pos: THREE.Vector3;
+  normal: THREE.Vector3;
+  barrel: number;
+  pitch: number;
+  collapse: number;
+  foam: number;
+  insideBarrel: boolean;
+}
+
+/**
+ * Cached Z-row evaluation values so sampling multiple `u` points at the same `z`
+ * avoids redundant trig, surge, meander, and seam evaluations.
+ */
+export interface WaveRowCache {
+  z: number;
+  worldZ: number;
+  time: number;
+  swellBoost: number;
+  surge: number;
+  jack: number;
+  pitch: number;
+  collapse: number;
+  barrel: number;
+  seamX: number;
+  seamY: number;
+  wallMeander: number;
+  chopAmp: number;
+  baseHeight: number;
+  concaveExp: number;
+  spanX: number;
+  drawBackAmp: number;
+  curlTarget: number;
+  curlReach: number;
+  archPeak: number;
+  lipDrop: number;
+  thetaMax: number;
+  faceMod: number;
+}
+
+/**
+ * Gerstner swell wave definition shared between CPU seam sampling and GPU outerOcean shader.
+ * Mirror these exact constants in `OUTER_OCEAN_VERTEX_SHADER`.
+ */
+export interface GerstnerSwellWave {
+  dirX: number;
+  dirZ: number;
+  amplitude: number;
+  wavelength: number;
+  steepness: number;
+  speedScale: number;
+}
+
+const GRAVITY = 9.81;
+const TWO_PI = Math.PI * 2;
+
+export const OUTER_SWELL_WAVES: readonly GerstnerSwellWave[] = [
+  { dirX: 0.96, dirZ: 0.28, amplitude: 0.34, wavelength: 42.0, steepness: 0.48, speedScale: 0.92 },
+  { dirX: 0.85, dirZ: -0.53, amplitude: 0.25, wavelength: 26.5, steepness: 0.42, speedScale: 1.0 },
+  { dirX: 0.93, dirZ: -0.36, amplitude: 0.16, wavelength: 15.8, steepness: 0.38, speedScale: 1.1 },
+  { dirX: 0.68, dirZ: 0.73, amplitude: 0.09, wavelength: 9.2, steepness: 0.3, speedScale: 1.2 },
+];
+
+// Pre-normalized wave parameters for fast zero-allocation CPU evaluation
+const _swellK = OUTER_SWELL_WAVES.map((w) => TWO_PI / Math.max(0.5, w.wavelength));
+const _swellC = OUTER_SWELL_WAVES.map((w, i) => Math.sqrt(GRAVITY / _swellK[i]) * w.speedScale);
+const _swellDx = OUTER_SWELL_WAVES.map((w) => w.dirX / (Math.hypot(w.dirX, w.dirZ) || 1));
+const _swellDz = OUTER_SWELL_WAVES.map((w) => w.dirZ / (Math.hypot(w.dirX, w.dirZ) || 1));
+const _swellQ = OUTER_SWELL_WAVES.map((w, i) => Math.min(w.amplitude, w.steepness / _swellK[i]));
+
+/**
  * Shared trough meander offset along X at the wave/outer-ocean seam (u = 0).
- * Mirror this exact formula in outerOcean's vertex shader so the seam curves
- * organically with zero gap.
+ * Mirror this exact formula in outerOcean's vertex shader and waveMesh's vertex shader
+ * so the seam curves organically with zero gap.
  */
 export function getTroughMeanderX(
   worldZ: number,
@@ -50,9 +124,9 @@ export function getTroughMeanderX(
 }
 
 /**
- * Shared rolling Gerstner-style outer ocean swell height (world space).
- * Mirror this exact formula in outerOcean's vertex shader so u = 0 meets
- * the surrounding ocean cleanly with matching height and incoming swell trains.
+ * Shared dispersion-based 4-wave Gerstner outer ocean swell height (world space).
+ * Mirror this exact formula in outerOcean's vertex shader and waveMesh's vertex shader
+ * so u = 0 meets the surrounding ocean cleanly with matching height and incoming swell trains.
  */
 export function sampleOuterSwellHeight(
   x: number,
@@ -60,15 +134,14 @@ export function sampleOuterSwellHeight(
   time: number,
   swellBoost = 0
 ): number {
-  const swellScale = 1.0 + swellBoost * 0.5;
-  // Strong onshore swell train marching toward the breaking wave (+X)
-  const train = Math.sin(x * 0.115 - time * 2.05 + worldZ * 0.025) * 0.24;
-  const g1 = Math.sin(x * 0.088 + worldZ * 0.068 - time * 1.55) * 0.22;
-  const g2 = Math.sin(x * 0.052 - worldZ * 0.112 + time * 1.18 + 1.7) * 0.18;
-  const g3 = Math.cos(x * 0.173 + worldZ * 0.149 - time * 2.35 + 0.6) * 0.1;
-  const raw = (train + g1 + g2 + g3) * swellScale;
-  const crest = Math.pow(Math.max(0.0, raw * 0.9 + 0.5), 1.38) - 0.5;
-  return -0.06 + raw * 0.72 + (crest - raw) * 0.24;
+  const swellScale = 0.76 + swellBoost * 0.38;
+  let y = 0;
+  for (let i = 0; i < OUTER_SWELL_WAVES.length; i++) {
+    const k = _swellK[i];
+    const f = k * (_swellDx[i] * x + _swellDz[i] * worldZ - _swellC[i] * time);
+    y += _swellQ[i] * Math.sin(f);
+  }
+  return -0.06 + y * swellScale;
 }
 
 /**
@@ -143,7 +216,8 @@ export function getWaveBreakProfile(
   const liveBreath = 0.84 + 0.16 * Math.sin(time * 1.45 + z * 0.062);
 
   // Jack-up wave energy swelling ahead of the active breaking point
-  const jackBell = Math.exp(-Math.pow((dz + 12.5) / 14.5, 2));
+  const jackArg = (dz + 12.5) / 14.5;
+  const jackBell = Math.exp(-jackArg * jackArg);
   const jack = THREE.MathUtils.clamp(
     (jackBell * 0.92 + worldBf * 0.26) * sectionEnergy * liveBreath,
     0,
@@ -151,7 +225,8 @@ export function getWaveBreakProfile(
   );
 
   // Sharp pitching / throwing lip peak right around peelZ
-  const pitchBell = Math.exp(-Math.pow(dz / Math.max(4.5, peelWidth), 2));
+  const pitchArg = dz / Math.max(4.5, peelWidth);
+  const pitchBell = Math.exp(-pitchArg * pitchArg);
   const pitch = THREE.MathUtils.clamp(
     (pitchBell * 0.95 + worldBf * 0.34 * (1 - THREE.MathUtils.smoothstep(dz, 8, 22))) *
       sectionEnergy *
@@ -192,7 +267,171 @@ export function getWaveBreakProfile(
   out.barrel = barrel;
 }
 
-const _profile: WaveBreakProfile = { jack: 0, pitch: 0, collapse: 0, barrel: 0 };
+const _rowProfile: WaveBreakProfile = { jack: 0, pitch: 0, collapse: 0, barrel: 0 };
+
+/**
+ * Prepares all Z-dependent wave cross-section coefficients into `out` once per row.
+ */
+export function prepareWaveRow(
+  z: number,
+  params: WaveEvalParams,
+  out: WaveRowCache
+): WaveRowCache {
+  const { travelDist, time, waveHeight, swellBoost = 0, sectionEnergy = 1.0 } = params;
+  const worldZ = z - travelDist;
+  const surge = getWaveSurgeFactor(z, travelDist, time, swellBoost);
+  getWaveBreakProfile(z, params, _rowProfile);
+
+  const jack = _rowProfile.jack;
+  const pitch = _rowProfile.pitch;
+  const collapse = _rowProfile.collapse;
+  const bf = _rowProfile.barrel;
+
+  const troughMeander = getTroughMeanderX(worldZ, time, swellBoost);
+  const liveSway =
+    Math.sin(time * 0.92 + z * 0.052) * 1.15 +
+    Math.cos(time * 0.61 - z * 0.031 + 0.8) * 0.75;
+  const wallMeander =
+    (Math.sin(worldZ * 0.041 + time * 0.34 + 0.3) * 1.85 +
+      Math.cos(worldZ * 0.023 - time * 0.24 + 2.1) * 1.15 +
+      Math.sin(worldZ * 0.079 - time * 0.48 + 0.8) * 0.42 +
+      liveSway) *
+    (1.0 + swellBoost * 0.28);
+
+  const seamX = WAVE_SEAM_X + troughMeander;
+  const seamY = sampleOuterSwellHeight(seamX, worldZ, time, swellBoost);
+
+  const coprimeHeight =
+    Math.sin(worldZ * 0.053 - time * 0.38 + 0.4) * 0.46 +
+    Math.cos(worldZ * 0.027 + time * 0.26 + 1.3) * 0.36;
+  const liveReefPulse = Math.sin(time * 0.85 + z * 0.038) * 0.48;
+  const baseHeight =
+    waveHeight *
+      (0.72 +
+        0.18 * (sectionEnergy - 1.0) +
+        0.26 * jack +
+        0.19 * pitch +
+        0.13 * surge -
+        0.22 * collapse) +
+    (coprimeHeight + liveReefPulse) * (1.0 + swellBoost * 0.35);
+
+  const curlTarget = THREE.MathUtils.clamp(bf * 0.85 + pitch * 0.48, 0, 1.18);
+
+  out.z = z;
+  out.worldZ = worldZ;
+  out.time = time;
+  out.swellBoost = swellBoost;
+  out.surge = surge;
+  out.jack = jack;
+  out.pitch = pitch;
+  out.collapse = collapse;
+  out.barrel = bf;
+  out.seamX = seamX;
+  out.seamY = seamY;
+  out.wallMeander = wallMeander;
+  out.chopAmp = 1.0 + surge * 0.38 + swellBoost * 0.32 + collapse * 0.95 + pitch * 0.24;
+  out.baseHeight = baseHeight;
+  out.concaveExp = THREE.MathUtils.clamp(
+    1.36 + 0.42 * jack + 0.38 * bf + 0.14 * surge - 0.36 * collapse,
+    1.18,
+    2.32
+  );
+  out.spanX = 19.0 - 1.9 * bf - 1.1 * jack - 0.75 * surge + collapse * 1.65;
+  out.drawBackAmp = 0.18 * bf + 0.09 * jack + 0.05 * surge;
+  out.curlTarget = curlTarget;
+  out.curlReach =
+    THREE.MathUtils.lerp(1.55, 10.8, curlTarget) * (1.0 - collapse * 0.48) + surge * 0.7;
+  out.archPeak =
+    THREE.MathUtils.lerp(0.32, 2.75, curlTarget) * (1.0 - collapse * 0.68) + jack * 0.4;
+  out.lipDrop =
+    THREE.MathUtils.lerp(0.45, 5.55, curlTarget) + collapse * 2.35 + surge * 0.45;
+  out.thetaMax = Math.PI * (0.48 + 0.62 * curlTarget - collapse * 0.25);
+  out.faceMod = 0.52 + 0.48 * (1 - Math.min(bf, 1) * 0.22);
+
+  return out;
+}
+
+/**
+ * Evaluates a point `(x, y, z)` on a precomputed `WaveRowCache`.
+ */
+export function sampleWaveRowPoint(
+  u: number,
+  row: WaveRowCache,
+  out: THREE.Vector3
+): number {
+  const meanderX = row.seamX + row.wallMeander * THREE.MathUtils.smoothstep(u, 0.0, 0.42);
+  const worldZ = row.worldZ;
+  const tTime = row.time;
+
+  const p1 = worldZ * 0.19 + u * 6.0 - tTime * 2.95;
+  const p2 = worldZ * 0.11 - u * 4.4 + tTime * 2.05 + 1.2;
+  const p3 = worldZ * 0.31 + u * 8.6 - tTime * 3.85 + 2.6;
+  const soupBoil = Math.sin(row.z * 0.55 - tTime * 5.2 + u * 9.5) * row.collapse * 0.26;
+
+  const rippleY =
+    (Math.sin(p1) * 0.23 + Math.cos(p2) * 0.29 + Math.sin(p3) * 0.11) * row.chopAmp + soupBoil;
+  const rippleX =
+    (Math.cos(p1) * 0.2 - Math.sin(p2) * 0.23 + Math.cos(p3) * 0.09) * row.chopAmp - soupBoil * 0.6;
+
+  let x = 0;
+  let y = 0;
+  const collapsedDrop = row.collapse * THREE.MathUtils.smoothstep(u, 0.32, 1.0);
+
+  if (u <= 0.68) {
+    const t = u / 0.68;
+    const heightCurve = Math.pow(t, row.concaveExp);
+    y = row.seamY * (1.0 - t * 0.72) + row.baseHeight * heightCurve - collapsedDrop * 1.15;
+    const drawBack = Math.sin(t * Math.PI) * row.drawBackAmp;
+    x = meanderX + row.spanX * (t - drawBack) - collapsedDrop * 2.1;
+  } else {
+    const t = (u - 0.68) / 0.32;
+    const spineX = meanderX + row.spanX;
+    const spineY = row.seamY * 0.28 + row.baseHeight;
+    const theta = t * row.thetaMax;
+    x =
+      spineX -
+      Math.sin(theta) * row.curlReach -
+      t * (row.curlReach * 0.24 + row.collapse * 4.4);
+    y =
+      spineY +
+      Math.sin(t * Math.PI * 0.85) * row.archPeak -
+      Math.pow(t, 1.48) * row.lipDrop -
+      row.collapse * (0.8 + t * 1.6);
+  }
+
+  const edgeFade = THREE.MathUtils.smoothstep(u, 0.0, 0.22);
+  x += rippleX * edgeFade * row.faceMod;
+  y += rippleY * edgeFade * row.faceMod;
+
+  out.set(x, Math.max(-0.95, y), row.z);
+  return row.barrel;
+}
+
+const _sharedRow: WaveRowCache = {
+  z: 0,
+  worldZ: 0,
+  time: 0,
+  swellBoost: 0,
+  surge: 0,
+  jack: 0,
+  pitch: 0,
+  collapse: 0,
+  barrel: 0,
+  seamX: WAVE_SEAM_X,
+  seamY: 0,
+  wallMeander: 0,
+  chopAmp: 1,
+  baseHeight: 6,
+  concaveExp: 1.5,
+  spanX: 19,
+  drawBackAmp: 0,
+  curlTarget: 0,
+  curlReach: 2,
+  archPeak: 0.5,
+  lipDrop: 1,
+  thetaMax: Math.PI * 0.5,
+  faceMod: 1,
+};
 
 /**
  * Evaluates a point (x, y, z) on the living 3D breaking wave cross-section.
@@ -210,126 +449,18 @@ export function sampleWavePoint(
   params: WaveEvalParams,
   out: THREE.Vector3
 ): number {
-  const { travelDist, time, waveHeight, swellBoost = 0, sectionEnergy = 1.0 } = params;
-  const worldZ = z - travelDist;
-  const surge = getWaveSurgeFactor(z, travelDist, time, swellBoost);
-  getWaveBreakProfile(z, params, _profile);
-
-  const jack = _profile.jack;
-  const pitch = _profile.pitch;
-  const collapse = _profile.collapse;
-  const bf = _profile.barrel;
-
-  // Flowing S-curve meander along Z + live time undulation so the wall breathes visibly
-  const troughMeander = getTroughMeanderX(worldZ, time, swellBoost);
-  const liveSway =
-    Math.sin(time * 0.92 + z * 0.052) * 1.15 +
-    Math.cos(time * 0.61 - z * 0.031 + 0.8) * 0.75;
-  const wallMeander =
-    (Math.sin(worldZ * 0.041 + time * 0.34 + 0.3) * 1.85 +
-      Math.cos(worldZ * 0.023 - time * 0.24 + 2.1) * 1.15 +
-      Math.sin(worldZ * 0.079 - time * 0.48 + 0.8) * 0.42 +
-      liveSway) *
-    (1.0 + swellBoost * 0.28);
-  const seamX = WAVE_SEAM_X + troughMeander;
-  const meanderX = seamX + wallMeander * THREE.MathUtils.smoothstep(u, 0.0, 0.42);
-
-  // Matching ocean height at the seam (u = 0)
-  const seamY = sampleOuterSwellHeight(seamX, worldZ, time, swellBoost);
-
-  // Diagonal cross-face ocean energy pulses & vigorous whitewater turbulence
-  const p1 = worldZ * 0.19 + u * 6.0 - time * 2.95;
-  const p2 = worldZ * 0.11 - u * 4.4 + time * 2.05 + 1.2;
-  const p3 = worldZ * 0.31 + u * 8.6 - time * 3.85 + 2.6;
-  const soupBoil = Math.sin(z * 0.55 - time * 5.2 + u * 9.5) * collapse * 0.26;
-
-  const chopAmp = 1.0 + surge * 0.38 + swellBoost * 0.32 + collapse * 0.95 + pitch * 0.24;
-  const rippleY =
-    (Math.sin(p1) * 0.23 + Math.cos(p2) * 0.29 + Math.sin(p3) * 0.11) * chopAmp + soupBoil;
-  const rippleX =
-    (Math.cos(p1) * 0.20 - Math.sin(p2) * 0.23 + Math.cos(p3) * 0.09) * chopAmp - soupBoil * 0.6;
-
-  // Dynamic wave height: lower green shoulder -> tall jack-up wall -> collapsing soup
-  const coprimeHeight =
-    Math.sin(worldZ * 0.053 - time * 0.38 + 0.4) * 0.46 +
-    Math.cos(worldZ * 0.027 + time * 0.26 + 1.3) * 0.36;
-  const liveReefPulse = Math.sin(time * 0.85 + z * 0.038) * 0.48;
-  const baseHeight =
-    waveHeight *
-      (0.72 +
-        0.18 * (sectionEnergy - 1.0) +
-        0.26 * jack +
-        0.19 * pitch +
-        0.13 * surge -
-        0.22 * collapse) +
-    (coprimeHeight + liveReefPulse) * (1.0 + swellBoost * 0.35);
-
-  let x = 0;
-  let y = 0;
-
-  // Collapse pulls the upper wall downward into a churning forward-sloping ramp
-  const collapsedDrop = collapse * THREE.MathUtils.smoothstep(u, 0.32, 1.0);
-
-  if (u <= 0.68) {
-    // Rideable face from trough seam (u=0) up to steep crest (u=0.68)
-    const t = u / 0.68;
-    // Open shoulder is gently sloped (1.38); jack-up & barrel scoop deeply concave (2.1+)
-    const concaveExp = THREE.MathUtils.clamp(
-      1.36 + 0.42 * jack + 0.38 * bf + 0.14 * surge - 0.36 * collapse,
-      1.18,
-      2.32
-    );
-    const heightCurve = Math.pow(t, concaveExp);
-    y = seamY * (1.0 - t * 0.72) + baseHeight * heightCurve - collapsedDrop * 1.15;
-
-    // Wall narrows and draws back as it jacks up, then spills outward when collapsing
-    const spanX = 19.0 - 1.9 * bf - 1.1 * jack - 0.75 * surge + collapse * 1.65;
-    const drawBack = Math.sin(t * Math.PI) * (0.18 * bf + 0.09 * jack + 0.05 * surge);
-    x = meanderX + spanX * (t - drawBack) - collapsedDrop * 2.1;
-  } else {
-    // Upper curling arch / barrel lip (u: 0.68 -> 1.0)
-    const t = (u - 0.68) / 0.32;
-    const spanX = 19.0 - 1.9 * bf - 1.1 * jack - 0.75 * surge + collapse * 1.65;
-    const spineX = meanderX + spanX;
-    const spineY = seamY * 0.28 + baseHeight;
-
-    // Rounded green shoulder lip vs dramatic pitching barrel arch vs collapsed foam tumble
-    const curlTarget = THREE.MathUtils.clamp(bf * 0.85 + pitch * 0.48, 0, 1.18);
-    const curlReach =
-      THREE.MathUtils.lerp(1.55, 10.8, curlTarget) * (1.0 - collapse * 0.48) + surge * 0.7;
-    const archPeak =
-      THREE.MathUtils.lerp(0.32, 2.75, curlTarget) * (1.0 - collapse * 0.68) + jack * 0.4;
-    const lipDrop =
-      THREE.MathUtils.lerp(0.45, 5.55, curlTarget) + collapse * 2.35 + surge * 0.45;
-
-    const theta = t * Math.PI * (0.48 + 0.62 * curlTarget - collapse * 0.25);
-    x =
-      spineX -
-      Math.sin(theta) * curlReach -
-      t * (curlReach * 0.24 + collapse * 4.4);
-    y =
-      spineY +
-      Math.sin(t * Math.PI * 0.85) * archPeak -
-      Math.pow(t, 1.48) * lipDrop -
-      collapse * (0.8 + t * 1.6);
-  }
-
-  // Fade compound chop smoothly to 0 at u = 0 so the outerOcean seam stays airtight
-  const edgeFade = THREE.MathUtils.smoothstep(u, 0.0, 0.22);
-  const faceMod = 0.52 + 0.48 * (1 - Math.min(bf, 1) * 0.22);
-  x += rippleX * edgeFade * faceMod;
-  y += rippleY * edgeFade * faceMod;
-
-  out.set(x, Math.max(-0.95, y), z);
-  return bf;
+  prepareWaveRow(z, params, _sharedRow);
+  return sampleWaveRowPoint(u, _sharedRow, out);
 }
 
 /**
- * Estimates the surface normal on the wave face via finite differences.
+ * Estimates the outward surface normal (`-X, +Y` on rideable face) via finite differences.
+ * Reuses the row cache for the `u` and `u + epsU` pair to avoid redundant trig/profile work.
  */
 const _p0 = new THREE.Vector3();
 const _pu = new THREE.Vector3();
 const _pz = new THREE.Vector3();
+const _rowAhead: WaveRowCache = { ..._sharedRow };
 
 export function sampleWaveNormal(
   u: number,
@@ -339,15 +470,61 @@ export function sampleWaveNormal(
 ): THREE.Vector3 {
   const epsU = 0.015;
   const epsZ = 0.35;
-  sampleWavePoint(u, z, params, _p0);
-  sampleWavePoint(Math.min(1, u + epsU), z, params, _pu);
-  sampleWavePoint(u, z - epsZ, params, _pz);
+  prepareWaveRow(z, params, _sharedRow);
+  sampleWaveRowPoint(u, _sharedRow, _p0);
+  sampleWaveRowPoint(Math.min(1, u + epsU), _sharedRow, _pu);
+  prepareWaveRow(z - epsZ, params, _rowAhead);
+  sampleWaveRowPoint(u, _rowAhead, _pz);
 
   _pu.sub(_p0);
   _pz.sub(_p0);
-  // Cross product pointing upward / toward open ocean (-X, +Y)
-  out.crossVectors(_pz, _pu).normalize();
-  if (out.y < 0) out.negate();
+  // du x dz points outward toward open ocean (-X, +Y) on rideable face
+  out.crossVectors(_pu, _pz).normalize();
+  if (u <= 0.68 && out.y < 0) out.negate();
+  return out;
+}
+
+/**
+ * Unified zero-allocation wave surface sampler returning position, outward normal,
+ * break profile metrics, foam intensity, and barrel containment in a single pass.
+ */
+export function sampleWaveSurface(
+  u: number,
+  z: number,
+  params: WaveEvalParams,
+  out: WaveSampleOut
+): WaveSampleOut {
+  const epsU = 0.015;
+  const epsZ = 0.35;
+  prepareWaveRow(z, params, _sharedRow);
+  sampleWaveRowPoint(u, _sharedRow, out.pos);
+  sampleWaveRowPoint(Math.min(1, u + epsU), _sharedRow, _pu);
+  prepareWaveRow(z - epsZ, params, _rowAhead);
+  sampleWaveRowPoint(u, _rowAhead, _pz);
+
+  _pu.sub(out.pos);
+  _pz.sub(out.pos);
+  out.normal.crossVectors(_pu, _pz).normalize();
+  if (u <= 0.68 && out.normal.y < 0) out.normal.negate();
+
+  out.barrel = _sharedRow.barrel;
+  out.pitch = _sharedRow.pitch;
+  out.collapse = _sharedRow.collapse;
+
+  if (_sharedRow.collapse < 0.28) {
+    out.foam = 0;
+  } else {
+    const reachU = THREE.MathUtils.lerp(0.68, 0.14, _sharedRow.collapse);
+    const coverage = THREE.MathUtils.smoothstep(u, reachU - 0.1, reachU + 0.16);
+    out.foam = THREE.MathUtils.clamp((_sharedRow.collapse - 0.25) * 1.45 * coverage, 0, 1);
+  }
+
+  out.insideBarrel =
+    _sharedRow.barrel >= 0.48 &&
+    _sharedRow.collapse <= 0.72 &&
+    u >= 0.24 &&
+    u <= 0.64;
+
   return out;
 }
 
