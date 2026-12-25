@@ -5,9 +5,11 @@ import {
   ChevronRight,
   Flame,
   Heart,
+  Maximize2,
   Pause,
   Play,
   RotateCcw,
+  RotateCw,
   Smartphone,
   Sparkles,
   Trophy,
@@ -25,6 +27,36 @@ import { SurfRemoteHub, type RemoteHubStatus } from './input/RemoteHub';
 import { VirtualPhoneInputProvider } from './input/VirtualPhoneInputProvider';
 import type { RemoteTransportMode } from './input/IControllerInputProvider';
 import type { GameHudState } from './types/game';
+
+function isTouchMobile(): boolean {
+  if (typeof window === 'undefined') return false;
+  return (
+    window.matchMedia?.('(pointer: coarse)').matches ||
+    Math.min(window.innerWidth, window.innerHeight) < 620
+  );
+}
+
+async function requestMobileFullscreenAndLandscape(): Promise<void> {
+  if (!isTouchMobile()) return;
+  try {
+    const root = document.documentElement as HTMLElement & {
+      webkitRequestFullscreen?: () => Promise<void>;
+    };
+    if (!document.fullscreenElement) {
+      if (root.requestFullscreen) {
+        await root.requestFullscreen({ navigationUI: 'hide' } as FullscreenOptions);
+      } else if (root.webkitRequestFullscreen) {
+        await root.webkitRequestFullscreen();
+      }
+    }
+    const orientation = window.screen?.orientation as ScreenOrientation & {
+      lock?: (mode: string) => Promise<void>;
+    };
+    await orientation?.lock?.('landscape-primary');
+  } catch {
+    // Orientation lock or fullscreen API may be restricted on iOS Safari
+  }
+}
 
 const INITIAL_HUD: GameHudState = {
   phase: 'title',
@@ -83,6 +115,10 @@ export function App() {
   const [scoreStatus, setScoreStatus] = useState<'idle' | 'saving' | 'saved' | 'error'>('idle');
   const [showRemoteModal, setShowRemoteModal] = useState(false);
   const [showVirtualPhone, setShowVirtualPhone] = useState(true);
+  const [dismissPortraitHint, setDismissPortraitHint] = useState(false);
+  const [isMobilePortrait, setIsMobilePortrait] = useState(() =>
+    isTouchMobile() ? window.innerHeight > window.innerWidth * 1.05 : false
+  );
   const [virtualProvider] = useState(() => new VirtualPhoneInputProvider());
   const [remoteStatus, setRemoteStatus] = useState<RemoteHubStatus>({
     pin: '----',
@@ -93,6 +129,22 @@ export function App() {
     slots: [],
     supabaseAvailable: isSupabaseConfigured,
   });
+
+  useEffect(() => {
+    const updatePortrait = () => {
+      setIsMobilePortrait(
+        isTouchMobile() ? window.innerHeight > window.innerWidth * 1.05 : false
+      );
+      if (isTouchMobile()) window.scrollTo(0, 1);
+    };
+    updatePortrait();
+    window.addEventListener('resize', updatePortrait);
+    window.addEventListener('orientationchange', updatePortrait);
+    return () => {
+      window.removeEventListener('resize', updatePortrait);
+      window.removeEventListener('orientationchange', updatePortrait);
+    };
+  }, []);
 
   useEffect(() => {
     const el = containerRef.current;
@@ -106,9 +158,14 @@ export function App() {
     hub.start('auto');
     engine.attachRemoteProvider(hub.slots[0]);
     engine.attachVirtualProvider(virtualProvider);
+    engine.setOnRemoteStart(() => {
+      setScoreStatus('idle');
+      engine.startGame();
+    });
 
     return () => {
       unsubscribe();
+      engine.setOnRemoteStart(null);
       engine.attachRemoteProvider(null);
       engine.attachVirtualProvider(null);
       hub.dispose();
@@ -117,6 +174,13 @@ export function App() {
       engineRef.current = null;
     };
   }, [virtualProvider]);
+
+  // Keep connected phone controllers in sync with game phase (AIR -> 재시작 / 시작 / 계속)
+  useEffect(() => {
+    if (remoteStatus.count > 0) {
+      remoteHubRef.current?.sendHostEvent({ type: 'phase', phase: hud.phase });
+    }
+  }, [hud.phase, remoteStatus.count]);
 
   useEffect(() => {
     if (hud.phase === 'gameover' && isSupabaseConfigured) {
@@ -146,6 +210,7 @@ export function App() {
   };
 
   const handleStart = () => {
+    void requestMobileFullscreenAndLandscape();
     setScoreStatus('idle');
     engineRef.current?.startGame();
   };
@@ -558,6 +623,29 @@ export function App() {
             </div>
           </div>
         </section>
+      )}
+
+      {/* Mobile Portrait Rotate + 1-Tap Fullscreen Landscape Prompt */}
+      {isMobilePortrait && !dismissPortraitHint && (
+        <div className="phone-rotate-hint mobile-game-rotate-hint" id="mobile-rotate-hint">
+          <RotateCw size={32} />
+          <strong>가로 화면으로 즐기세요</strong>
+          <span>폰을 가로로 돌리면 전체 화면으로 플레이할 수 있습니다</span>
+          <button
+            id="btn-mobile-fullscreen-lock"
+            className="play-cta mobile-rotate-cta"
+            onClick={() => void requestMobileFullscreenAndLandscape()}
+          >
+            <Maximize2 size={16} />
+            <span>가로 전체 화면</span>
+          </button>
+          <button
+            className="phone-skip-link"
+            onClick={() => setDismissPortraitHint(true)}
+          >
+            세로로 계속 보기
+          </button>
+        </div>
       )}
     </main>
   );

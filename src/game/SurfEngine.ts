@@ -86,11 +86,14 @@ export class SurfEngine {
   private score = 0;
   private bestScore = 0;
   private isNewBest = false;
-  private travelDist = 0;
+  private travelDist = 0; // Ambient ocean wave scroll (continues gently on title/gameover)
+  private runDistance = 0; // Player run distance (freezes immediately on gameover)
   private speed = 22;
   private combo = 1;
   private comboTimer = 0;
   private lives = MAX_LIVES;
+  private gameoverRestartLock = 0;
+  private onRemoteStartCb: (() => void) | null = null;
   private waveSet = 1;
   private setName = WAVE_SETS[0].name;
   private shellsCollected = 0;
@@ -330,6 +333,8 @@ export class SurfEngine {
     this.score = 0;
     this.isNewBest = false;
     this.travelDist = 0;
+    this.runDistance = 0;
+    this.gameoverRestartLock = 0;
     this.waveSet = 1;
     this.setName = WAVE_SETS[0].name;
     this.speed = WAVE_SETS[0].baseSpeed;
@@ -469,6 +474,10 @@ export class SurfEngine {
 
   public attachVirtualProvider(provider: VirtualPhoneInputProvider | null): void {
     this.virtualProvider = provider;
+  }
+
+  public setOnRemoteStart(cb: (() => void) | null): void {
+    this.onRemoteStartCb = cb;
   }
 
   public triggerTrick(type: 'spin' | 'flip'): void {
@@ -716,6 +725,16 @@ export class SurfEngine {
     const dt = Math.min(Math.max(rawDt, 0), 0.05);
 
     if (this.phase === 'paused') {
+      const pausedController =
+        this.remoteProvider && this.remoteProvider.isActive()
+          ? this.remoteProvider
+          : this.virtualProvider && this.virtualProvider.isActive()
+          ? this.virtualProvider
+          : null;
+      if (pausedController && pausedController.sample().actionTriggered) {
+        this.togglePause();
+        return;
+      }
       if (this.pauseNeedsRender) {
         this.pauseNeedsRender = false;
         this.renderer.render(this.scene, this.camera);
@@ -759,7 +778,7 @@ export class SurfEngine {
     // 1. Wave Set progression, Big Swell events & dynamic time-of-day theme selection
     if (isPlaying) {
       for (let i = WAVE_SETS.length - 1; i >= 0; i--) {
-        if (this.travelDist >= WAVE_SETS[i].minDistance) {
+        if (this.runDistance >= WAVE_SETS[i].minDistance) {
           if (this.waveSet !== WAVE_SETS[i].set) {
             this.waveSet = WAVE_SETS[i].set;
             this.setName = WAVE_SETS[i].name;
@@ -967,8 +986,18 @@ export class SurfEngine {
           this.waveCatchPressure = Math.max(0, this.waveCatchPressure - 0.16);
           this.waveFadeAmount = Math.max(0, this.waveFadeAmount - 0.22);
         }
+      } else if (rIn.actionTriggered) {
+        if (
+          this.phase === 'title' ||
+          (this.phase === 'gameover' && this.gameoverRestartLock <= 0)
+        ) {
+          if (this.onRemoteStartCb) this.onRemoteStartCb();
+          else this.startGame();
+          return;
+        }
       }
     }
+    if (this.gameoverRestartLock > 0) this.gameoverRestartLock = Math.max(0, this.gameoverRestartLock - dt);
     if (this.remoteSpinCooldown > 0) this.remoteSpinCooldown -= dt;
     if (this.remotePumpBoost > 0) this.remotePumpBoost = Math.max(0, this.remotePumpBoost - dt * 1.35);
 
@@ -1093,8 +1122,11 @@ export class SurfEngine {
       this.waveFadeAmount = THREE.MathUtils.lerp(this.waveFadeAmount, 0.25, dt * 0.4);
     }
 
-    // Move ocean forward
+    // Move ocean forward (runDistance freezes immediately on gameover)
     this.travelDist += this.speed * dt;
+    if (isPlaying) {
+      this.runDistance += this.speed * dt;
+    }
     const waveParams = this.getWaveParams();
 
     // Update 3D wave geometry, volumetric foam, sky, dolphins & wake trail
@@ -1642,6 +1674,7 @@ export class SurfEngine {
 
     if (this.lives <= 0) {
       this.phase = 'gameover';
+      this.gameoverRestartLock = 0.5;
       this.showToast('와이프아웃!', 0);
       this.emitHud();
     } else {
@@ -1733,7 +1766,7 @@ export class SurfEngine {
       phase: this.phase,
       score: this.score,
       bestScore: this.bestScore,
-      distance: Math.floor(this.travelDist),
+      distance: Math.floor(this.runDistance),
       speedKph: Math.round(this.speed * 1.65),
       combo: this.combo,
       lives: this.lives,

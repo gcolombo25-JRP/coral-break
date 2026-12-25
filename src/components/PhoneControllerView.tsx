@@ -101,6 +101,7 @@ export function PhoneControllerView({ pin, initialMode = 'auto' }: PhoneControll
   const [isPortrait, setIsPortrait] = useState(() =>
     typeof window !== 'undefined' ? window.innerHeight > window.innerWidth * 1.05 : false
   );
+  const [hostPhase, setHostPhase] = useState<'title' | 'playing' | 'paused' | 'gameover'>('playing');
   const [telemetry, setTelemetry] = useState<TelemetrySnapshot>({
     rollDeg: 0,
     pitchDeg: 0,
@@ -129,6 +130,12 @@ export function PhoneControllerView({ pin, initialMode = 'auto' }: PhoneControll
       window.scrollTo(0, 1);
     };
     updateOrientation();
+    if (isStandaloneFullscreen()) {
+      const orientation = window.screen?.orientation as ScreenOrientation & {
+        lock?: (mode: string) => Promise<void>;
+      };
+      void orientation?.lock?.('landscape-primary').catch(() => {});
+    }
     window.addEventListener('resize', updateOrientation);
     window.addEventListener('orientationchange', updateOrientation);
 
@@ -195,6 +202,14 @@ export function PhoneControllerView({ pin, initialMode = 'auto' }: PhoneControll
       ch.on('broadcast', { event: 'host_event' }, ({ payload }) => {
         if (payload?.type === 'haptic' && Array.isArray(payload.pattern)) {
           navigator.vibrate?.(payload.pattern);
+        } else if (
+          payload?.type === 'phase' &&
+          (payload.phase === 'title' ||
+            payload.phase === 'playing' ||
+            payload.phase === 'paused' ||
+            payload.phase === 'gameover')
+        ) {
+          setHostPhase(payload.phase);
         }
       }).subscribe((status) => {
         if (chRef.current !== ch) return;
@@ -230,6 +245,14 @@ export function PhoneControllerView({ pin, initialMode = 'auto' }: PhoneControll
               setPlayerId(msg.playerId);
             } else if (msg.type === 'haptic' && Array.isArray(msg.pattern)) {
               navigator.vibrate?.(msg.pattern as number[]);
+            } else if (
+              msg.type === 'phase' &&
+              (msg.phase === 'title' ||
+                msg.phase === 'playing' ||
+                msg.phase === 'paused' ||
+                msg.phase === 'gameover')
+            ) {
+              setHostPhase(msg.phase);
             }
           });
 
@@ -289,6 +312,14 @@ export function PhoneControllerView({ pin, initialMode = 'auto' }: PhoneControll
               setPlayerId(msg.playerId);
             } else if (msg.type === 'haptic' && Array.isArray(msg.pattern)) {
               navigator.vibrate?.(msg.pattern as number[]);
+            } else if (
+              msg.type === 'phase' &&
+              (msg.phase === 'title' ||
+                msg.phase === 'playing' ||
+                msg.phase === 'paused' ||
+                msg.phase === 'gameover')
+            ) {
+              setHostPhase(msg.phase);
             }
           } catch {
             // ignore
@@ -491,7 +522,7 @@ export function PhoneControllerView({ pin, initialMode = 'auto' }: PhoneControll
 
   const triggerJump = () => {
     pendingActionRef.current = true;
-    navigator.vibrate?.(18);
+    navigator.vibrate?.(hostPhase === 'gameover' || hostPhase === 'title' ? [22, 35, 22] : 18);
   };
 
   const startUnlockHold = () => {
@@ -526,6 +557,31 @@ export function PhoneControllerView({ pin, initialMode = 'auto' }: PhoneControll
       : connState === 'reconnecting'
       ? '재연결 중'
       : '연결 중';
+
+  const airBigLabel =
+    hostPhase === 'gameover'
+      ? '재시작'
+      : hostPhase === 'title'
+      ? '시작'
+      : hostPhase === 'paused'
+      ? '계속'
+      : 'AIR';
+  const airTitle =
+    hostPhase === 'gameover'
+      ? 'AIR · 다시 서핑'
+      : hostPhase === 'title'
+      ? 'AIR · 서핑 시작'
+      : hostPhase === 'paused'
+      ? 'AIR · 계속하기'
+      : '점프 · 트릭';
+  const airHint =
+    hostPhase === 'gameover'
+      ? '탭하여 즉시 재시작'
+      : hostPhase === 'title'
+      ? '탭하여 출발'
+      : hostPhase === 'paused'
+      ? '탭하여 이어서 타기'
+      : '탭하여 발동';
 
   return (
     <main className="phone-ctrl-root" id="phone-controller">
@@ -721,12 +777,16 @@ export function PhoneControllerView({ pin, initialMode = 'auto' }: PhoneControll
           )}
         </div>
 
-        {/* Right Thumb: Jump / Air Trick Tap */}
+        {/* Right Thumb: Jump / Air Trick / Restart Tap */}
         <div className="phone-pad-col">
-          <button id="btn-phone-jump" className="phone-thumb-btn jump" onPointerDown={triggerJump}>
-            <span className="jump-big-label">AIR</span>
-            <strong>점프 · 트릭</strong>
-            <span>탭하여 발동</span>
+          <button
+            id="btn-phone-jump"
+            className={`phone-thumb-btn jump ${hostPhase === 'gameover' || hostPhase === 'title' ? 'restart-ready' : ''}`}
+            onPointerDown={triggerJump}
+          >
+            <span className="jump-big-label">{airBigLabel}</span>
+            <strong>{airTitle}</strong>
+            <span>{airHint}</span>
           </button>
         </div>
       </div>
