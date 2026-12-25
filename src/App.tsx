@@ -8,6 +8,7 @@ import {
   Pause,
   Play,
   RotateCcw,
+  Smartphone,
   Sparkles,
   Trophy,
   Volume2,
@@ -18,6 +19,9 @@ import { SurfEngine } from './game/SurfEngine';
 import { BOARD_SKINS, MAX_LIVES, WAVE_SETS } from './game/constants';
 import { fetchTopScores, submitScore, type ScoreRecord } from './game/leaderboard';
 import { isSupabaseConfigured } from './lib/supabase';
+import { RemotePairingModal } from './components/RemotePairingModal';
+import { SurfRemoteHub, type RemoteHubStatus } from './input/RemoteHub';
+import type { RemoteTransportMode } from './input/IControllerInputProvider';
 import type { GameHudState } from './types/game';
 
 const INITIAL_HUD: GameHudState = {
@@ -70,17 +74,39 @@ const CAMERA_LABELS: Record<GameHudState['cameraMode'], string> = {
 export function App() {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const engineRef = useRef<SurfEngine | null>(null);
+  const remoteHubRef = useRef<SurfRemoteHub | null>(null);
   const [hud, setHud] = useState<GameHudState>(INITIAL_HUD);
   const [playerName, setPlayerName] = useState<string>('Surfer');
   const [leaderboard, setLeaderboard] = useState<ScoreRecord[]>([]);
   const [scoreStatus, setScoreStatus] = useState<'idle' | 'saving' | 'saved' | 'error'>('idle');
+  const [showRemoteModal, setShowRemoteModal] = useState(false);
+  const [remoteStatus, setRemoteStatus] = useState<RemoteHubStatus>({
+    pin: '----',
+    transport: 'offline',
+    requestedMode: 'auto',
+    connected: false,
+    count: 0,
+    slots: [],
+    supabaseAvailable: isSupabaseConfigured,
+  });
 
   useEffect(() => {
     const el = containerRef.current;
     if (!el) return;
     const engine = new SurfEngine(el, setHud);
     engineRef.current = engine;
+
+    const hub = new SurfRemoteHub();
+    remoteHubRef.current = hub;
+    const unsubscribe = hub.onStatusChange(setRemoteStatus);
+    hub.start('auto');
+    engine.attachRemoteProvider(hub.slots[0]);
+
     return () => {
+      unsubscribe();
+      engine.attachRemoteProvider(null);
+      hub.dispose();
+      remoteHubRef.current = null;
       engine.dispose();
       engineRef.current = null;
     };
@@ -122,6 +148,8 @@ export function App() {
   const handleSkin = (id: GameHudState['boardSkin']) => engineRef.current?.setBoardSkin(id);
   const handleCamera = () => engineRef.current?.cycleCameraMode();
   const handleMute = () => engineRef.current?.toggleMute();
+  const handleRegeneratePin = () => remoteHubRef.current?.regeneratePin();
+  const handleSelectRemoteMode = (mode: RemoteTransportMode) => remoteHubRef.current?.start(mode);
 
   return (
     <main className="app-root">
@@ -206,6 +234,17 @@ export function App() {
                   />
                 ))}
               </div>
+
+              <button
+                id="btn-remote"
+                className={`icon-btn remote-icon-btn ${remoteStatus.count > 0 ? 'connected' : ''}`}
+                onClick={() => setShowRemoteModal(true)}
+                title="스마트폰 자이로 컨트롤러 연결"
+                aria-label="스마트폰 컨트롤러"
+              >
+                <Smartphone size={18} />
+                {remoteStatus.count > 0 && <span className="remote-dot" />}
+              </button>
 
               <button
                 id="btn-camera"
@@ -361,6 +400,20 @@ export function App() {
               <span>서핑 시작</span>
             </button>
 
+            <button
+              id="btn-title-remote"
+              className="title-remote-btn"
+              onClick={() => setShowRemoteModal(true)}
+            >
+              <Smartphone size={16} />
+              <span>
+                {remoteStatus.count > 0
+                  ? `폰 컨트롤러 연결됨 (${remoteStatus.count}대)`
+                  : '폰 자이로 컨트롤러 연결'}
+              </span>
+              {remoteStatus.count > 0 && <span className="status-dot online" />}
+            </button>
+
             {hud.bestScore > 0 && (
               <div className="title-best">
                 <Trophy size={15} color="#ffe47a" />
@@ -369,6 +422,16 @@ export function App() {
             )}
           </div>
         </section>
+      )}
+
+      {/* Remote Pairing QR Modal */}
+      {showRemoteModal && (
+        <RemotePairingModal
+          status={remoteStatus}
+          onClose={() => setShowRemoteModal(false)}
+          onRegeneratePin={handleRegeneratePin}
+          onSelectMode={handleSelectRemoteMode}
+        />
       )}
 
       {/* Pause Modal */}

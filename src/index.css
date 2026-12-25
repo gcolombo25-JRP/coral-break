@@ -919,3 +919,657 @@ button {
     transform: translateY(0);
   }
 }
+
+/* ---- Smartphone Remote Gyro Controller & QR Pairing ---- */
+.remote-icon-btn {
+  position: relative;
+}
+
+.remote-icon-btn.connected {
+  border-color: rgba(16, 185, 129, 0.7);
+  background: rgba(236, 253, 245, 0.92);
+  color: #047857;
+}
+
+.remote-dot,
+.status-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 999px;
+  background: #f59e0b;
+  display: inline-block;
+}
+
+.remote-dot {
+  position: absolute;
+  top: 4px;
+  right: 4px;
+  background: #10b981;
+  box-shadow: 0 0 0 2px #fff;
+}
+
+.status-dot.online {
+  background: #10b981;
+  box-shadow: 0 0 8px rgba(16, 185, 129, 0.6);
+}
+
+.title-remote-btn {
+  margin-top: 12px;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 9px 16px;
+  border-radius: 999px;
+  border: 1px solid rgba(255, 255, 255, 0.55);
+  background: rgba(11, 58, 72, 0.42);
+  backdrop-filter: blur(12px);
+  color: #fff;
+  font-size: 13px;
+  font-weight: 700;
+  cursor: pointer;
+  transition: transform 0.16s ease, background 0.16s ease;
+}
+
+.title-remote-btn:hover {
+  transform: translateY(-1px);
+  background: rgba(11, 58, 72, 0.6);
+}
+
+.remote-modal-backdrop {
+  z-index: 40;
+}
+
+.remote-pairing-card {
+  position: relative;
+  max-width: 560px;
+  width: min(92vw, 560px);
+  text-align: left;
+}
+
+.modal-close-btn {
+  position: absolute;
+  top: 14px;
+  right: 14px;
+  width: 34px;
+  height: 34px;
+  border-radius: 999px;
+  border: 1px solid rgba(11, 58, 72, 0.14);
+  background: rgba(255, 255, 255, 0.85);
+  color: #0b3a48;
+  display: grid;
+  place-items: center;
+  cursor: pointer;
+}
+
+.remote-modal-head {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin-bottom: 16px;
+  padding-right: 36px;
+}
+
+.remote-head-icon {
+  width: 42px;
+  height: 42px;
+  border-radius: 14px;
+  background: linear-gradient(135deg, #0ea5e9, #10b981);
+  color: #fff;
+  display: grid;
+  place-items: center;
+  flex-shrink: 0;
+}
+
+.remote-pairing-body {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  gap: 18px;
+  align-items: start;
+}
+
+.remote-qr-box {
+  background: #fff;
+  border-radius: 18px;
+  padding: 12px;
+  box-shadow: 0 10px 26px rgba(7, 74, 89, 0.12);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+}
+
+.remote-qr-canvas {
+  display: block;
+  border-radius: 10px;
+}
+
+.remote-pin-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.remote-pin-code {
+  font-size: 20px;
+  font-weight: 900;
+  letter-spacing: 0.14em;
+  color: #0b3a48;
+}
+
+.remote-mini-btn {
+  width: 26px;
+  height: 26px;
+  border-radius: 999px;
+  border: 1px solid rgba(11, 58, 72, 0.15);
+  background: #f0f9ff;
+  color: #0b3a48;
+  display: grid;
+  place-items: center;
+  cursor: pointer;
+}
+
+.remote-info-col {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.remote-status-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  width: fit-content;
+  padding: 5px 11px;
+  border-radius: 999px;
+  background: #f0f9ff;
+  border: 1px solid rgba(14, 165, 233, 0.25);
+  font-size: 12px;
+  font-weight: 800;
+  color: #0b3a48;
+}
+
+.remote-slots-row {
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
+  gap: 6px;
+}
+
+.remote-slot-badge {
+  padding: 6px 8px;
+  border-radius: 10px;
+  background: rgba(148, 163, 184, 0.14);
+  color: #64748b;
+  font-size: 12px;
+  font-weight: 700;
+  text-align: center;
+}
+
+.remote-slot-badge.active {
+  background: rgba(16, 185, 129, 0.16);
+  color: #047857;
+  border: 1px solid rgba(16, 185, 129, 0.35);
+}
+
+.remote-field {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--ink-muted);
+}
+
+.remote-select {
+  padding: 7px 10px;
+  border-radius: 10px;
+  border: 1px solid rgba(11, 58, 72, 0.18);
+  background: #fff;
+  color: #0b3a48;
+  font-weight: 700;
+}
+
+.remote-mode-tabs {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.remote-mode-btn {
+  padding: 6px 10px;
+  border-radius: 10px;
+  border: 1px solid rgba(11, 58, 72, 0.18);
+  background: #fff;
+  color: #0b3a48;
+  font-size: 12px;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.remote-mode-btn.selected {
+  background: #0b3a48;
+  color: #fff;
+  border-color: #0b3a48;
+}
+
+.remote-mode-btn:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
+}
+
+.remote-copy-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+}
+
+.remote-map-hint {
+  margin-top: 14px;
+  padding-top: 12px;
+  border-top: 1px solid rgba(11, 58, 72, 0.1);
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 14px;
+  font-size: 12px;
+  color: var(--ink-muted);
+}
+
+.remote-map-hint b {
+  color: #0b3a48;
+}
+
+/* ---- Remote PIN Launcher ---- */
+.phone-launcher-root {
+  min-height: 100dvh;
+  display: grid;
+  place-items: center;
+  padding: 20px;
+  background: linear-gradient(155deg, #075985 0%, #0d9488 55%, #38bdf8 100%);
+}
+
+.phone-launcher-card {
+  max-width: 360px;
+  width: 100%;
+  text-align: center;
+}
+
+.remote-launcher-input {
+  width: 100%;
+  text-align: center;
+  font-size: 28px;
+  font-weight: 900;
+  letter-spacing: 0.25em;
+  padding: 12px;
+}
+
+/* ---- Mobile Landscape Phone Controller View ---- */
+.phone-ctrl-root {
+  position: fixed;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  padding: max(10px, env(safe-area-inset-top)) max(14px, env(safe-area-inset-right))
+    max(12px, env(safe-area-inset-bottom)) max(14px, env(safe-area-inset-left));
+  background: radial-gradient(circle at 20% 10%, #14b8a6 0%, #0369a1 52%, #082f49 100%);
+  color: #f0f9ff;
+  user-select: none;
+  -webkit-user-select: none;
+  touch-action: none;
+  overflow: hidden;
+}
+
+.phone-ctrl-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding-bottom: 8px;
+}
+
+.phone-ctrl-status {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.phone-slot-tag {
+  padding: 4px 10px;
+  border-radius: 999px;
+  background: #ff6b4a;
+  color: #fff;
+  font-weight: 900;
+  font-size: 13px;
+}
+
+.phone-conn-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 4px 10px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.16);
+  font-size: 12px;
+  font-weight: 700;
+}
+
+.phone-conn-chip.connected {
+  background: rgba(16, 185, 129, 0.28);
+  border: 1px solid rgba(110, 231, 183, 0.5);
+}
+
+.phone-tx-count {
+  font-size: 11px;
+  font-weight: 700;
+  opacity: 0.78;
+}
+
+.phone-ctrl-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.phone-icon-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 6px 10px;
+  border-radius: 999px;
+  border: 1px solid rgba(255, 255, 255, 0.26);
+  background: rgba(255, 255, 255, 0.14);
+  color: #fff;
+  font-size: 12px;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.phone-icon-btn.locked {
+  background: rgba(244, 63, 94, 0.35);
+  border-color: rgba(251, 113, 133, 0.6);
+}
+
+.phone-ctrl-grid {
+  flex: 1;
+  display: grid;
+  grid-template-columns: minmax(112px, 1fr) minmax(180px, 1.35fr) minmax(112px, 1fr);
+  gap: 12px;
+  align-items: stretch;
+  min-height: 0;
+}
+
+.phone-pad-col {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  justify-content: center;
+}
+
+.phone-thumb-btn {
+  flex: 1;
+  min-height: 82px;
+  border-radius: 22px;
+  border: 2px solid rgba(255, 255, 255, 0.3);
+  background: rgba(255, 255, 255, 0.14);
+  backdrop-filter: blur(10px);
+  color: #fff;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  cursor: pointer;
+  transition: transform 0.08s ease, background 0.1s ease;
+}
+
+.phone-thumb-btn strong {
+  font-size: 15px;
+}
+
+.phone-thumb-btn span {
+  font-size: 11px;
+  opacity: 0.8;
+}
+
+.phone-thumb-btn.active,
+.phone-thumb-btn:active {
+  transform: scale(0.95);
+  background: rgba(255, 255, 255, 0.32);
+}
+
+.phone-thumb-btn.pump {
+  flex: 0.62;
+  background: rgba(45, 212, 191, 0.25);
+  border-color: rgba(94, 234, 212, 0.55);
+}
+
+.phone-thumb-btn.jump {
+  background: linear-gradient(155deg, rgba(255, 107, 74, 0.85), rgba(251, 191, 36, 0.8));
+  border-color: rgba(255, 244, 230, 0.65);
+  box-shadow: 0 12px 30px rgba(255, 107, 74, 0.32);
+}
+
+.jump-big-label {
+  font-size: 28px !important;
+  font-weight: 900;
+  letter-spacing: 0.08em;
+  opacity: 1 !important;
+}
+
+.phone-center-col {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  background: rgba(8, 47, 73, 0.38);
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  border-radius: 22px;
+  padding: 10px;
+}
+
+.phone-visual-row {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 18px;
+}
+
+.mini-phone-wrap {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+}
+
+.mini-phone-board {
+  width: 78px;
+  height: 44px;
+  border-radius: 22px;
+  background: linear-gradient(135deg, #ff6b4a, #fff4e6);
+  border: 2px solid #fff;
+  box-shadow: 0 8px 18px rgba(0, 0, 0, 0.28);
+  display: grid;
+  place-items: center;
+  transition: transform 0.06s linear;
+}
+
+.mini-phone-stripe {
+  width: 82%;
+  height: 5px;
+  border-radius: 999px;
+  background: #ffbe2e;
+}
+
+.mini-phone-label {
+  font-size: 10px;
+  font-weight: 800;
+  letter-spacing: 0.14em;
+  opacity: 0.72;
+}
+
+.bubble-level {
+  position: relative;
+  width: 82px;
+  height: 82px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.1);
+  border: 2px solid rgba(255, 255, 255, 0.35);
+  display: grid;
+  place-items: center;
+}
+
+.bubble-ring {
+  position: absolute;
+  width: 34px;
+  height: 34px;
+  border-radius: 999px;
+  border: 1px dashed rgba(255, 255, 255, 0.35);
+}
+
+.bubble-cross-h,
+.bubble-cross-v {
+  position: absolute;
+  background: rgba(255, 255, 255, 0.18);
+}
+
+.bubble-cross-h {
+  width: 100%;
+  height: 1px;
+}
+
+.bubble-cross-v {
+  width: 1px;
+  height: 100%;
+}
+
+.bubble-dot {
+  width: 14px;
+  height: 14px;
+  border-radius: 999px;
+  background: #5eead4;
+  box-shadow: 0 0 12px rgba(94, 234, 212, 0.85);
+}
+
+.phone-readout-row {
+  display: flex;
+  gap: 12px;
+  font-size: 12px;
+  font-weight: 800;
+  font-variant-numeric: tabular-nums;
+  opacity: 0.9;
+}
+
+.phone-feedback-row {
+  min-height: 30px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.phone-badge {
+  padding: 4px 12px;
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 900;
+  letter-spacing: 0.08em;
+}
+
+.phone-badge.pump {
+  background: #14b8a6;
+  color: #fff;
+}
+
+.phone-badge.waggle {
+  background: #f43f5e;
+  color: #fff;
+}
+
+.phone-gyro-cta {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 7px 14px;
+  border-radius: 999px;
+  border: 1px solid rgba(255, 255, 255, 0.55);
+  background: linear-gradient(135deg, #0ea5e9, #10b981);
+  color: #fff;
+  font-size: 12px;
+  font-weight: 800;
+  cursor: pointer;
+}
+
+.phone-fallback-steer {
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+  font-size: 11px;
+  opacity: 0.88;
+}
+
+.phone-fallback-steer input[type='range'] {
+  width: 88%;
+  accent-color: #5eead4;
+}
+
+.phone-cal-overlay {
+  position: fixed;
+  inset: 0;
+  background: rgba(8, 47, 73, 0.65);
+  backdrop-filter: blur(8px);
+  display: grid;
+  place-items: center;
+  padding: 16px;
+  z-index: 50;
+}
+
+.phone-cal-card {
+  width: min(92vw, 380px);
+  background: #fff;
+  color: #0b3a48;
+  border-radius: 22px;
+  padding: 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.phone-cal-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.phone-cal-head h3 {
+  margin: 0;
+  font-size: 17px;
+}
+
+.phone-cal-card .phone-icon-btn {
+  color: #0b3a48;
+  border-color: rgba(11, 58, 72, 0.2);
+  background: #f0f9ff;
+}
+
+.cal-slider-row {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 12px;
+  font-weight: 700;
+}
+
+.cal-toggle-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+@media (max-width: 600px) {
+  .remote-pairing-body {
+    grid-template-columns: 1fr;
+    justify-items: center;
+  }
+}

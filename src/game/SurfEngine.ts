@@ -43,6 +43,7 @@ import {
   type WaveSampleOut,
   type WaveSectionKind,
 } from './waveMath';
+import type { RemoteSlotInputProvider } from '../input/RemoteHub';
 
 type HudListener = (state: GameHudState) => void;
 
@@ -156,6 +157,9 @@ export class SurfEngine {
   // Input flags
   private keys = new Set<string>();
   private touchInput = { left: false, right: false, crouch: false, pump: false };
+  private remoteProvider: RemoteSlotInputProvider | null = null;
+  private remotePumpBoost = 0;
+  private remoteSpinCooldown = 0;
 
   // Scratch objects & vectors to avoid per-frame GC allocations
   private _waveParams: WaveEvalParams = {
@@ -455,6 +459,10 @@ export class SurfEngine {
     this.audio.unlock();
     if (this.phase !== 'playing') return;
     this.performJump();
+  }
+
+  public attachRemoteProvider(provider: RemoteSlotInputProvider | null): void {
+    this.remoteProvider = provider;
   }
 
   public triggerTrick(type: 'spin' | 'flip'): void {
@@ -907,11 +915,51 @@ export class SurfEngine {
 
     const activeSet = WAVE_SETS[Math.min(this.waveSet - 1, WAVE_SETS.length - 1)];
 
-    // 2. Controls & Surfer cross-wave movement
+    // 2. Controls & Surfer cross-wave movement (keyboard + touch + optional phone gyro remote)
     const left = this.keys.has('ArrowLeft') || this.keys.has('KeyA') || this.touchInput.left;
     const right = this.keys.has('ArrowRight') || this.keys.has('KeyD') || this.touchInput.right;
-    const pump = this.keys.has('ArrowUp') || this.keys.has('KeyW') || this.touchInput.pump;
-    const stall = this.keys.has('ArrowDown') || this.keys.has('KeyS') || this.touchInput.crouch;
+    const keyPump = this.keys.has('ArrowUp') || this.keys.has('KeyW') || this.touchInput.pump;
+    const keyStall = this.keys.has('ArrowDown') || this.keys.has('KeyS') || this.touchInput.crouch;
+
+    let remoteRoll = 0;
+    let remotePitch = 0;
+    let remoteCrouch = false;
+    let remotePumpHeld = false;
+    if (this.remoteProvider && this.remoteProvider.isActive()) {
+      const rIn = this.remoteProvider.sample();
+      if (isPlaying) {
+        remoteRoll = THREE.MathUtils.clamp(rIn.rollNormalized, -1, 1);
+        remotePitch = THREE.MathUtils.clamp(rIn.pitchNormalized, -1, 1);
+        remoteCrouch = rIn.crouchHeld;
+        remotePumpHeld = rIn.pumpHeld;
+
+        // One-shot jump / mid-air flip tap
+        if (rIn.actionTriggered) {
+          this.audio.unlock();
+          if (!this.airborne) this.performJump();
+          else this.performAirFlip();
+        }
+
+        // Sharp mid-air roll triggers 360/720 spin
+        if (this.airborne && this.remoteSpinCooldown <= 0 && Math.abs(remoteRoll) > 0.72) {
+          this.performAirSpin(remoteRoll > 0 ? 1 : -1);
+          this.remoteSpinCooldown = 0.55;
+        }
+
+        // One-shot yaw rhythm pulse boosts speed & fights wave overtake/fade!
+        if (rIn.cadence.pulse > 0 && !rIn.cadence.isWaggle) {
+          this.remotePumpBoost = Math.min(1.0, this.remotePumpBoost + rIn.cadence.pulse * 0.85);
+          this.fovKick = Math.max(this.fovKick, 1.4 + rIn.cadence.pulse * 1.4);
+          this.waveCatchPressure = Math.max(0, this.waveCatchPressure - 0.16);
+          this.waveFadeAmount = Math.max(0, this.waveFadeAmount - 0.22);
+        }
+      }
+    }
+    if (this.remoteSpinCooldown > 0) this.remoteSpinCooldown -= dt;
+    if (this.remotePumpBoost > 0) this.remotePumpBoost = Math.max(0, this.remotePumpBoost - dt * 1.35);
+
+    const pump = keyPump || remotePumpHeld || remotePitch > 0.32 || this.remotePumpBoost > 0.2;
+    const stall = keyStall || remotePitch < -0.42;
 
     // Sample current slope, surge & collapsing whitewater soup from the single-source wave math
     const preParams = this.getWaveParams();
@@ -932,14 +980,15 @@ export class SurfEngine {
       this.crouch = THREE.MathUtils.lerp(this.crouch, 0.2 + Math.sin(this.elapsedTime * 1.1) * 0.1, dt * 4);
       this.speed = 18 + this.swellBoost * 2.5;
     } else if (isPlaying) {
-      const steer = (right ? 1 : 0) - (left ? 1 : 0);
+      const keySteer = (right ? 1 : 0) - (left ? 1 : 0);
+      const steer = THREE.MathUtils.clamp(keySteer + remoteRoll, -1, 1);
       const accelU = this.airborne ? 0.55 : 2.25;
       this.surferVelU += steer * accelU * dt;
       this.surferVelU *= Math.pow(0.06, dt); // Smooth water rail grip damping
       this.surferU = THREE.MathUtils.clamp(this.surferU + this.surferVelU * dt, SURFER_U_MIN, SURFER_U_MAX);
 
       this.lean = THREE.MathUtils.lerp(this.lean, steer * 0.95 + this.surferVelU * 1.2, dt * 9);
-      this.crouch = THREE.MathUtils.lerp(this.crouch, stall ? 1 : 0, dt * 10);
+      this.crouch = THREE.MathUtils.lerp(this.crouch, stall || remoteCrouch ? 1 : 0, dt * 10);
 
       // Slope-responsive speed + real pocket sweet spot vs. collapsing whitewater drag!
       const steepness = THREE.MathUtils.clamp(-this._waveNormal.x, 0, 1);
@@ -952,6 +1001,9 @@ export class SurfEngine {
       const shoulderLoss = this.waveSection === 'shoulder' ? -2.2 : 0;
       const soupDrag = this.inWhitewater ? -this.whitewaterAmount * 6.8 : 0;
       const surgePush = surgeHere * 3.8 + this.swellBoost * BIG_SWELL_SPEED_BOOST;
+      const barrelTuckBoost = remoteCrouch && this.inBarrel ? 3.0 : 0;
+      const pitchSpeedDelta = remotePitch * 4.4;
+      const pumpPulseBonus = this.remotePumpBoost * 4.2;
       const rawTarget =
         activeSet.baseSpeed +
         pocketBoost +
@@ -959,8 +1011,11 @@ export class SurfEngine {
         surgePush +
         shoulderLoss +
         soupDrag +
-        (pump ? 5.2 : 0) -
-        (stall ? 4.5 : 0);
+        barrelTuckBoost +
+        pitchSpeedDelta +
+        pumpPulseBonus +
+        (keyPump || remotePumpHeld ? 5.2 : 0) -
+        (keyStall ? 4.5 : 0);
       const targetSpeed = THREE.MathUtils.clamp(rawTarget, 12, activeSet.baseSpeed + 19);
       this.speed = THREE.MathUtils.lerp(this.speed, targetSpeed, dt * 4.0);
 
