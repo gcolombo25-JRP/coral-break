@@ -1,0 +1,437 @@
+import { useEffect, useRef, useState } from 'react';
+import {
+  Camera,
+  ChevronLeft,
+  ChevronRight,
+  Flame,
+  Heart,
+  Pause,
+  Play,
+  RotateCcw,
+  Sparkles,
+  Trophy,
+  Volume2,
+  VolumeX,
+  Waves,
+} from 'lucide-react';
+import { SurfEngine } from './game/SurfEngine';
+import { BOARD_SKINS, MAX_LIVES, WAVE_SETS } from './game/constants';
+import { fetchTopScores, submitScore, type ScoreRecord } from './game/leaderboard';
+import { isSupabaseConfigured } from './lib/supabase';
+import type { GameHudState } from './types/game';
+
+const INITIAL_HUD: GameHudState = {
+  phase: 'title',
+  score: 0,
+  bestScore: 0,
+  distance: 0,
+  speedKph: 30,
+  combo: 1,
+  lives: MAX_LIVES,
+  maxLives: MAX_LIVES,
+  waveSet: 1,
+  setName: WAVE_SETS[0].name,
+  inBarrel: false,
+  barrelProgress: 0,
+  barrelCount: 0,
+  bestAirCombo: 0,
+  shellsCollected: 0,
+  isAirborne: false,
+  wipeoutFlash: false,
+  dropletPulse: false,
+  highSpeed: false,
+  trickToast: null,
+  cameraMode: 'dynamic',
+  muted: false,
+  boardSkin: 'coral',
+  isNewBest: false,
+};
+
+const CAMERA_LABELS: Record<GameHudState['cameraMode'], string> = {
+  dynamic: '다이나믹',
+  barrel: '배럴 캠',
+  classic: '클래식',
+};
+
+export function App() {
+  const containerRef = useRef<HTMLDivElement | null>(null);
+  const engineRef = useRef<SurfEngine | null>(null);
+  const [hud, setHud] = useState<GameHudState>(INITIAL_HUD);
+  const [playerName, setPlayerName] = useState<string>('Surfer');
+  const [leaderboard, setLeaderboard] = useState<ScoreRecord[]>([]);
+  const [scoreStatus, setScoreStatus] = useState<'idle' | 'saving' | 'saved' | 'error'>('idle');
+
+  useEffect(() => {
+    const el = containerRef.current;
+    if (!el) return;
+    const engine = new SurfEngine(el, setHud);
+    engineRef.current = engine;
+    return () => {
+      engine.dispose();
+      engineRef.current = null;
+    };
+  }, []);
+
+  useEffect(() => {
+    if (hud.phase === 'gameover' && isSupabaseConfigured) {
+      void fetchTopScores(5).then(setLeaderboard);
+    }
+  }, [hud.phase]);
+
+  const handleSaveScore = async () => {
+    if (!isSupabaseConfigured || scoreStatus === 'saving' || scoreStatus === 'saved') return;
+    setScoreStatus('saving');
+    const ok = await submitScore({
+      playerName,
+      score: hud.score,
+      distance: hud.distance,
+      barrelCount: hud.barrelCount,
+      shellsCollected: hud.shellsCollected,
+      waveSet: hud.waveSet,
+      boardSkin: hud.boardSkin,
+    });
+    if (ok) {
+      setScoreStatus('saved');
+      const rows = await fetchTopScores(5);
+      setLeaderboard(rows);
+    } else {
+      setScoreStatus('error');
+    }
+  };
+
+  const handleStart = () => {
+    setScoreStatus('idle');
+    engineRef.current?.startGame();
+  };
+  const handlePause = () => engineRef.current?.togglePause();
+  const handleHome = () => engineRef.current?.returnToTitle();
+  const handleSkin = (id: GameHudState['boardSkin']) => engineRef.current?.setBoardSkin(id);
+  const handleCamera = () => engineRef.current?.cycleCameraMode();
+  const handleMute = () => engineRef.current?.toggleMute();
+
+  return (
+    <main className="app-root">
+      {/* Live 3D Three.js Canvas */}
+      <div ref={containerRef} className="game-canvas-wrap" id="surf-canvas-container" />
+
+      {/* Atmospheric Barrel Tint, Speed Lines, Lens Droplets & Wipeout Splash */}
+      <div className={`barrel-vignette ${hud.inBarrel && hud.phase === 'playing' ? 'active' : ''}`} />
+      <div className={`speed-lines-overlay ${hud.highSpeed && hud.phase === 'playing' ? 'active' : ''}`} />
+      <div className={`lens-droplets ${hud.dropletPulse && hud.phase === 'playing' ? 'active' : ''}`} aria-hidden="true">
+        <span className="drop d1" />
+        <span className="drop d2" />
+        <span className="drop d3" />
+        <span className="drop d4" />
+        <span className="drop d5" />
+        <span className="drop d6" />
+      </div>
+      <div className={`wipeout-flash ${hud.wipeoutFlash ? 'active' : ''}`} />
+
+      {/* Active Gameplay HUD */}
+      {hud.phase === 'playing' && (
+        <div className="hud-layer" id="game-hud">
+          {/* Top Bar */}
+          <div className="hud-top">
+            <div className="hud-cluster">
+              <div className="glass-pill score-pill">
+                <span className="metric-label">SCORE</span>
+                <span className="score-value" id="hud-score">
+                  {hud.score.toLocaleString()}
+                </span>
+                <div className="score-sub-row">
+                  <span className="combo-badge" id="hud-combo">
+                    <Flame size={12} /> x{hud.combo}
+                  </span>
+                  <span style={{ fontSize: 12, fontWeight: 700, color: 'var(--ink-muted)' }}>
+                    {hud.distance}m
+                  </span>
+                </div>
+              </div>
+
+              <div className="glass-pill set-badge">
+                <Waves size={15} color="#08b3a8" />
+                <span>SET {hud.waveSet}</span>
+                <span className="dot-sep" />
+                <span>{hud.setName}</span>
+              </div>
+            </div>
+
+            <div className="hud-cluster">
+              <div className="glass-pill hearts-pill" aria-label={`남은 체력 ${hud.lives}`}>
+                {Array.from({ length: hud.maxLives }).map((_, i) => (
+                  <Heart
+                    key={i}
+                    className={`heart-icon ${i >= hud.lives ? 'lost' : ''}`}
+                    fill={i < hud.lives ? '#ff5b5b' : '#9fb8be'}
+                    color={i < hud.lives ? '#ff5b5b' : '#9fb8be'}
+                  />
+                ))}
+              </div>
+
+              <button
+                id="btn-camera"
+                className="icon-btn"
+                onClick={handleCamera}
+                title={`카메라 전환: ${CAMERA_LABELS[hud.cameraMode]} (C)`}
+                aria-label="카메라 전환"
+              >
+                <Camera size={18} />
+              </button>
+
+              <button
+                id="btn-mute"
+                className="icon-btn"
+                onClick={handleMute}
+                title={hud.muted ? '소리 켜기 (M)' : '음소거 (M)'}
+                aria-label="소리 토글"
+              >
+                {hud.muted ? <VolumeX size={18} /> : <Volume2 size={18} />}
+              </button>
+
+              <button
+                id="btn-pause"
+                className="icon-btn"
+                onClick={handlePause}
+                title="일시정지 (P / Esc)"
+                aria-label="일시정지"
+              >
+                <Pause size={18} />
+              </button>
+            </div>
+          </div>
+
+          {/* Center Barrel Progress & Trick Popups */}
+          <div className="hud-center-float">
+            {hud.inBarrel && (
+              <div className="barrel-indicator" id="barrel-indicator">
+                <Waves size={16} />
+                <span className="barrel-title">IN THE BARREL</span>
+                <div className="barrel-bar">
+                  <div
+                    className="barrel-bar-fill"
+                    style={{ width: `${Math.round(hud.barrelProgress * 100)}%` }}
+                  />
+                </div>
+              </div>
+            )}
+
+            {hud.trickToast && (
+              <div className="trick-toast" key={hud.trickToast.id}>
+                <Sparkles size={16} color="#ff8c42" />
+                <span>{hud.trickToast.label}</span>
+                {hud.trickToast.points > 0 && (
+                  <span className="pts">+{hud.trickToast.points.toLocaleString()}</span>
+                )}
+              </div>
+            )}
+          </div>
+
+          {/* Bottom Bar */}
+          <div className="hud-bottom">
+            <div className={`key-hint-bar ${hud.distance > 120 ? 'faded' : ''}`}>
+              <span className="key-item">
+                <kbd className="kbd">←</kbd>
+                <kbd className="kbd">→</kbd> 카빙 / 스핀
+              </span>
+              <span className="key-item">
+                <kbd className="kbd">↓</kbd> 웅크리기
+              </span>
+              <span className="key-item">
+                <kbd className="kbd">Space</kbd> 점프
+              </span>
+              <span className="key-item">
+                <kbd className="kbd">C</kbd> {CAMERA_LABELS[hud.cameraMode]}
+              </span>
+            </div>
+
+            {/* Mobile / Touch Controls */}
+            <div className="touch-controls">
+              <button
+                className="touch-btn"
+                aria-label="왼쪽 카빙"
+                onPointerDown={() => engineRef.current?.setTouchControl('left', true)}
+                onPointerUp={() => engineRef.current?.setTouchControl('left', false)}
+                onPointerLeave={() => engineRef.current?.setTouchControl('left', false)}
+              >
+                <ChevronLeft size={26} />
+              </button>
+              <button
+                className="touch-btn"
+                aria-label="오른쪽 카빙"
+                onPointerDown={() => engineRef.current?.setTouchControl('right', true)}
+                onPointerUp={() => engineRef.current?.setTouchControl('right', false)}
+                onPointerLeave={() => engineRef.current?.setTouchControl('right', false)}
+              >
+                <ChevronRight size={26} />
+              </button>
+            </div>
+
+            <div className="touch-controls">
+              <button
+                className="touch-btn jump-btn"
+                aria-label="점프"
+                onPointerDown={() => engineRef.current?.triggerJump()}
+              >
+                AIR
+              </button>
+            </div>
+
+            <div className="glass-pill speed-pill">
+              <span className="metric-label">SPEED</span>
+              <span className="speed-val">{hud.speedKph}</span>
+              <span style={{ fontSize: 11, fontWeight: 700, color: 'var(--ink-muted)' }}>km/h</span>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Title Screen — floats cleanly over the live 3D emerald wave */}
+      {hud.phase === 'title' && (
+        <section className="overlay-screen" id="title-screen">
+          <div className="title-hero">
+            <h1 className="game-logo">CORAL BREAK</h1>
+            <p className="game-subtitle">에메랄드빛 파도와 배럴을 가르는 3D 서핑</p>
+
+            <div className="board-picker" role="radiogroup" aria-label="보드 스킨 선택">
+              {BOARD_SKINS.map((skin) => (
+                <button
+                  key={skin.id}
+                  id={`skin-${skin.id}`}
+                  className={`board-chip ${hud.boardSkin === skin.id ? 'selected' : ''}`}
+                  onClick={() => handleSkin(skin.id)}
+                  role="radio"
+                  aria-checked={hud.boardSkin === skin.id}
+                >
+                  <span className="board-swatch" style={{ background: skin.swatch }} />
+                  <span>{skin.name}</span>
+                </button>
+              ))}
+            </div>
+
+            <button id="btn-play" className="play-cta" onClick={handleStart}>
+              <Play size={22} fill="currentColor" />
+              <span>서핑 시작</span>
+            </button>
+
+            {hud.bestScore > 0 && (
+              <div className="title-best">
+                <Trophy size={15} color="#ffe47a" />
+                <span>최고 기록 {hud.bestScore.toLocaleString()} 점</span>
+              </div>
+            )}
+          </div>
+        </section>
+      )}
+
+      {/* Pause Modal */}
+      {hud.phase === 'paused' && (
+        <section className="overlay-screen" id="pause-screen">
+          <div className="modal-card">
+            <h2 className="modal-title">일시정지</h2>
+            <p className="modal-sub">잠시 숨을 고르고 다음 파도를 타볼까요?</p>
+            <div className="modal-actions">
+              <button id="btn-resume" className="play-cta" style={{ marginTop: 0, justifyContent: 'center' }} onClick={handlePause}>
+                <Play size={20} fill="currentColor" />
+                <span>계속하기</span>
+              </button>
+              <button id="btn-pause-restart" className="secondary-btn" onClick={handleStart}>
+                처음부터 다시
+              </button>
+              <button id="btn-pause-home" className="secondary-btn" onClick={handleHome}>
+                타이틀로 돌아가기
+              </button>
+            </div>
+          </div>
+        </section>
+      )}
+
+      {/* Game Over Summary Card */}
+      {hud.phase === 'gameover' && (
+        <section className="overlay-screen" id="gameover-screen">
+          <div className="modal-card">
+            <h2 className="modal-title">{hud.isNewBest ? '🎉 신기록 달성!' : '라이딩 종료'}</h2>
+            <p className="modal-sub">
+              {hud.isNewBest
+                ? '눈부신 배럴 라이딩이었어요!'
+                : `SET ${hud.waveSet} · ${hud.setName}까지 완주했어요`}
+            </p>
+
+            <div className="stats-grid">
+              <div className="stat-box">
+                <div className="metric-label">FINAL SCORE</div>
+                <div className="val">{hud.score.toLocaleString()}</div>
+              </div>
+              <div className="stat-box">
+                <div className="metric-label">BEST SCORE</div>
+                <div className="val">{hud.bestScore.toLocaleString()}</div>
+              </div>
+              <div className="stat-box">
+                <div className="metric-label">DISTANCE</div>
+                <div className="val">{hud.distance}m</div>
+              </div>
+              <div className="stat-box">
+                <div className="metric-label">BARREL CLEAR</div>
+                <div className="val">{hud.barrelCount}회</div>
+              </div>
+            </div>
+
+            {isSupabaseConfigured && (
+              <div className="leaderboard-panel">
+                <div className="score-submit-row">
+                  <input
+                    id="input-player-name"
+                    className="name-input"
+                    type="text"
+                    maxLength={20}
+                    value={playerName}
+                    onChange={(e) => setPlayerName(e.target.value)}
+                    placeholder="닉네임 (최대 20자)"
+                    aria-label="닉네임"
+                  />
+                  <button
+                    id="btn-save-score"
+                    className="save-score-btn"
+                    onClick={handleSaveScore}
+                    disabled={scoreStatus === 'saving' || scoreStatus === 'saved'}
+                  >
+                    {scoreStatus === 'saved'
+                      ? '등록됨'
+                      : scoreStatus === 'saving'
+                      ? '저장 중...'
+                      : '랭킹 등록'}
+                  </button>
+                </div>
+                {scoreStatus === 'error' && (
+                  <p className="lb-error">등록에 실패했습니다. 잠시 후 다시 시도해 주세요.</p>
+                )}
+                {leaderboard.length > 0 && (
+                  <ol className="lb-list" aria-label="상위 5위 리더보드">
+                    {leaderboard.map((row, idx) => (
+                      <li key={row.id} className="lb-row">
+                        <span className="lb-rank">{idx + 1}</span>
+                        <span className="lb-name">{row.player_name}</span>
+                        <span className="lb-score">{row.score.toLocaleString()}</span>
+                      </li>
+                    ))}
+                  </ol>
+                )}
+              </div>
+            )}
+
+            <div className="modal-actions">
+              <button id="btn-replay" className="play-cta" style={{ marginTop: 0, justifyContent: 'center' }} onClick={handleStart}>
+                <RotateCcw size={20} />
+                <span>다시 서핑하기</span>
+              </button>
+              <button id="btn-gameover-home" className="secondary-btn" onClick={handleHome}>
+                보드 바꾸기 / 타이틀
+              </button>
+            </div>
+          </div>
+        </section>
+      )}
+    </main>
+  );
+}
+
+export default App;

@@ -1,0 +1,48 @@
+export type GamePhase = 'title' | 'playing' | 'paused' | 'gameover';
+
+export type BoardSkinId = 'coral' | 'mint' | 'lagoon' | 'sunburst';
+
+export type CameraMode = 'dynamic' | 'barrel' | 'classic';
+
+export interface BoardSkin {
+  id: BoardSkinId;
+  name: string;
+  deckPrimary: string;
+  deckSecondary: string;
+  stripeColor: string;
+  finColor: string;
+  swatch: string;
+}
+
+export interface TrickToast {
+  id: number;
+  label: string;
+  points: number;
+}
+
+export interface GameHudState {
+  phase: GamePhase;
+  score: number;
+  bestScore: number;
+  distance: number;
+  speedKph: number;
+  combo: number;
+  lives: number;
+  maxLives: number;
+  waveSet: number;
+  setName: string;
+  inBarrel: boolean;
+  barrelProgress: number; // 0..1 when riding through a barrel
+  barrelCount: number;
+  bestAirCombo: number;
+  shellsCollected: number;
+  isAirborne: boolean;
+  wipeoutFlash: boolean;
+  dropletPulse: boolean;
+  highSpeed: boolean;
+  trickToast: TrickToast | null;
+  cameraMode: CameraMode;
+  muted: boolean;
+  boardSkin: BoardSkinId;
+  isNewBest: boolean;
+}
