@@ -58,9 +58,22 @@ export function isLocalNetworkHost(): boolean {
  * a 30Hz phone sender never double-fires on 60–120fps PC frames.
  * Zero per-frame GC allocation during `sample()`.
  */
+export interface RemoteSlotMeta {
+  lastPacketMs: number;
+  lastActionMs: number;
+  lastPumpMs: number;
+  packetCount: number;
+}
+
 export class RemoteSlotInputProvider {
   private readonly latest: ControllerInput = createEmptyControllerInput('granted');
   private readonly output: ControllerInput = createEmptyControllerInput('granted');
+  private readonly meta: RemoteSlotMeta = {
+    lastPacketMs: 0,
+    lastActionMs: 0,
+    lastPumpMs: 0,
+    packetCount: 0,
+  };
   private pendingAction = false;
   private pendingPulse = 0;
   private lastPacketMs = 0;
@@ -70,10 +83,19 @@ export class RemoteSlotInputProvider {
   }
 
   public ingestPacket(msg: RemoteSensorPacket): void {
-    this.lastPacketMs = performance.now();
-    if (msg.actionTriggered) this.pendingAction = true;
+    const now = performance.now();
+    this.lastPacketMs = now;
+    this.meta.lastPacketMs = now;
+    this.meta.packetCount += 1;
+    if (msg.actionTriggered) {
+      this.pendingAction = true;
+      this.meta.lastActionMs = now;
+    }
     const pulse = msg.cadence?.pulse ?? 0;
-    if (pulse > this.pendingPulse) this.pendingPulse = pulse;
+    if (pulse > 0) {
+      if (pulse > this.pendingPulse) this.pendingPulse = pulse;
+      if (!msg.cadence?.isWaggle) this.meta.lastPumpMs = now;
+    }
 
     // Never persist one-shot triggers inside `latest`!
     this.latest.rollDeg = Number.isFinite(msg.rollDeg) ? msg.rollDeg : 0;
@@ -117,10 +139,19 @@ export class RemoteSlotInputProvider {
     return this.latest;
   }
 
+  /** Zero-allocation read of packet arrival and one-shot action timestamps for UI monitoring. */
+  public peekMeta(): Readonly<RemoteSlotMeta> {
+    return this.meta;
+  }
+
   public reset(): void {
     this.pendingAction = false;
     this.pendingPulse = 0;
     this.lastPacketMs = 0;
+    this.meta.lastPacketMs = 0;
+    this.meta.lastActionMs = 0;
+    this.meta.lastPumpMs = 0;
+    this.meta.packetCount = 0;
     this.latest.rollNormalized = 0;
     this.latest.pitchNormalized = 0;
     this.latest.crouchHeld = false;

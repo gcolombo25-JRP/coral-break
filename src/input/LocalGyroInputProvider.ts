@@ -136,7 +136,9 @@ export class LocalGyroInputProvider {
   private readScreenAngle(): number {
     if (typeof window === 'undefined') return 0;
     const angle = window.screen?.orientation?.angle;
-    return typeof angle === 'number' ? angle : 0;
+    if (typeof angle === 'number') return angle;
+    const legacy = (window as Window & { orientation?: number }).orientation;
+    return typeof legacy === 'number' ? legacy : 0;
   }
 
   private onRelativeOrientation = (e: DeviceOrientationEvent): void => {

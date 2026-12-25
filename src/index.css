@@ -1792,10 +1792,10 @@ body.phone-ctrl-active {
 }
 
 .virtual-phone-panel {
-  width: 204px;
-  padding: 9px 10px 10px;
+  width: 264px;
+  padding: 9px 11px 10px;
   border-radius: 18px;
-  background: rgba(8, 47, 73, 0.56);
+  background: rgba(8, 47, 73, 0.62);
   backdrop-filter: blur(14px);
   -webkit-backdrop-filter: blur(14px);
   border: 1px solid rgba(255, 255, 255, 0.34);
@@ -1818,42 +1818,70 @@ body.phone-ctrl-active {
 .vphone-title {
   display: inline-flex;
   align-items: center;
-  gap: 5px;
+  gap: 4px;
   font-size: 11px;
   font-weight: 800;
-  letter-spacing: 0.02em;
+  letter-spacing: 0.01em;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.vphone-title svg {
+  flex-shrink: 0;
 }
 
 .vphone-live-tag {
   padding: 1px 5px;
   border-radius: 999px;
-  background: rgba(16, 185, 129, 0.85);
+  background: rgba(16, 185, 129, 0.9);
   color: #ffffff;
   font-size: 9px;
   font-weight: 900;
-  letter-spacing: 0.06em;
+  letter-spacing: 0.03em;
+  white-space: nowrap;
+}
+
+.vphone-live-tag.warn {
+  background: rgba(245, 158, 11, 0.92);
+}
+
+.vphone-live-tag.demo {
+  background: rgba(14, 165, 233, 0.92);
 }
 
 .vphone-head-actions {
   display: inline-flex;
   align-items: center;
-  gap: 4px;
+  gap: 3px;
+  flex-shrink: 0;
 }
 
 .vphone-chip-btn {
-  padding: 2px 6px;
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 3px 6px;
   border-radius: 999px;
   border: 1px solid rgba(255, 255, 255, 0.28);
   background: rgba(255, 255, 255, 0.1);
-  color: rgba(240, 249, 255, 0.8);
-  font-size: 10px;
+  color: rgba(240, 249, 255, 0.88);
+  font-size: 9.5px;
   font-weight: 700;
+  line-height: 1;
   cursor: pointer;
+  white-space: nowrap;
+  flex-shrink: 0;
 }
 
 .vphone-chip-btn.on {
   background: rgba(20, 184, 166, 0.58);
   border-color: rgba(94, 234, 212, 0.72);
+  color: #fff;
+}
+
+.vphone-chip-btn.demo-on {
+  background: rgba(14, 165, 233, 0.76);
+  border-color: rgba(125, 211, 252, 0.88);
   color: #fff;
 }
 
@@ -1867,6 +1895,7 @@ body.phone-ctrl-active {
   display: grid;
   place-items: center;
   cursor: pointer;
+  flex-shrink: 0;
 }
 
 .vphone-tilt-pad {
@@ -2010,6 +2039,67 @@ body.phone-ctrl-active {
   pointer-events: none;
 }
 
+.vphone-status-strip {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px;
+  min-height: 19px;
+}
+
+.vphone-state-chip {
+  padding: 2px 6px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.12);
+  color: rgba(240, 249, 255, 0.85);
+  font-size: 9.5px;
+  font-weight: 800;
+  line-height: 1.25;
+}
+
+.vphone-state-chip.on {
+  background: rgba(45, 212, 191, 0.34);
+  border: 1px solid rgba(94, 234, 212, 0.55);
+  color: #ecfeff;
+}
+
+.vphone-state-chip.speed {
+  background: rgba(14, 165, 233, 0.45);
+  color: #f0f9ff;
+}
+
+.vphone-state-chip.barrel {
+  background: rgba(20, 184, 166, 0.65);
+  color: #fff;
+}
+
+.vphone-state-chip.air {
+  background: rgba(255, 107, 74, 0.9);
+  color: #fff;
+}
+
+.vphone-rx-count {
+  margin-left: auto;
+  font-size: 9px;
+  font-weight: 800;
+  font-variant-numeric: tabular-nums;
+  color: rgba(110, 231, 183, 0.95);
+}
+
+.vphone-guide-box {
+  padding: 6px 8px;
+  border-radius: 10px;
+  background: rgba(4, 34, 54, 0.55);
+  border: 1px solid rgba(255, 255, 255, 0.18);
+  font-size: 9.5px;
+  line-height: 1.45;
+  color: rgba(240, 249, 255, 0.92);
+}
+
+.vphone-guide-box b {
+  color: #5eead4;
+}
+
 .vphone-btn-row {
   display: grid;
   grid-template-columns: 1fr 1fr 0.88fr;
@@ -2029,6 +2119,7 @@ body.phone-ctrl-active {
   font-size: 10.5px;
   font-weight: 800;
   cursor: pointer;
+  transition: transform 0.08s ease, box-shadow 0.12s ease, background 0.12s ease;
 }
 
 .vphone-btn.active,
@@ -2042,9 +2133,19 @@ body.phone-ctrl-active {
   border-color: rgba(94, 234, 212, 0.55);
 }
 
+.vphone-btn.pump.active {
+  background: rgba(20, 184, 166, 0.85);
+  box-shadow: 0 0 12px rgba(94, 234, 212, 0.7);
+}
+
 .vphone-btn.air {
   background: linear-gradient(135deg, #ff6b4a, #f59e0b);
   border-color: rgba(255, 244, 230, 0.65);
+}
+
+.vphone-btn.air.active {
+  box-shadow: 0 0 14px rgba(255, 140, 66, 0.85);
+  filter: brightness(1.12);
 }
 
 @media (max-width: 720px) {

@@ -35,6 +35,11 @@ export class SensorMathProcessor {
   private calQw = 0;
   private calRefQ = new THREE.Quaternion();
 
+  // Calibrated reference axes (computed once at zero calibration)
+  private refRollDeg = 0;
+  private refHeadingDeg = 0;
+  private yawUseBackAxis = false;
+
   // Filtered angles
   private filteredRollDeg = 0;
   private filteredPitchDeg = 0;
@@ -50,13 +55,17 @@ export class SensorMathProcessor {
   private waggleStreak = 0;
 
   // Scratch objects (zero GC)
-  private readonly _euler = new THREE.Euler(0, 0, 0, 'YXZ');
+  private readonly _euler = new THREE.Euler(0, 0, 0, 'ZXY');
+  private readonly _relEuler = new THREE.Euler(0, 0, 0, 'XZY');
   private readonly _qDevice = new THREE.Quaternion();
+  private readonly _qWorld = new THREE.Quaternion();
   private readonly _qScreen = new THREE.Quaternion();
-  private readonly _qCorr = new THREE.Quaternion(-Math.sqrt(0.5), 0, 0, Math.sqrt(0.5)); // -90deg around X
+  // Maps W3C Earth world (X=East, Y=North, Z=Sky) -> Three.js world (X=East, Y=Sky, Z=South)
+  private readonly _qCorr = new THREE.Quaternion(-Math.sqrt(0.5), 0, 0, Math.sqrt(0.5));
   private readonly _qRel = new THREE.Quaternion();
   private readonly _zAxis = new THREE.Vector3(0, 0, 1);
-  private readonly _forward = new THREE.Vector3();
+  private readonly _up = new THREE.Vector3();
+  private readonly _back = new THREE.Vector3();
   private readonly _right = new THREE.Vector3();
 
   private readonly _out: ProcessedOrientation = {
@@ -75,6 +84,8 @@ export class SensorMathProcessor {
 
   public calibrateZero(): void {
     this.hasZero = false;
+    this.refRollDeg = 0;
+    this.refHeadingDeg = 0;
     this.filteredRollDeg = 0;
     this.filteredPitchDeg = 0;
     this.filteredYawDeg = 0;
@@ -98,7 +109,26 @@ export class SensorMathProcessor {
       return false;
     }
     this.calActive = false;
-    this.zeroInvQ.set(this.calQx, this.calQy, this.calQz, this.calQw).normalize().invert();
+    this.calRefQ.set(this.calQx, this.calQy, this.calQz, this.calQw).normalize();
+    this.captureZeroFrom(this.calRefQ);
+    return true;
+  }
+
+  public cancelMultiSampleCalibration(): void {
+    this.calActive = false;
+    this.calSamples = 0;
+  }
+
+  private captureZeroFrom(qNeutral: THREE.Quaternion): void {
+    this.zeroInvQ.copy(qNeutral).invert();
+    this._right.set(1, 0, 0).applyQuaternion(qNeutral);
+    this._up.set(0, 1, 0).applyQuaternion(qNeutral);
+    this._back.set(0, 0, -1).applyQuaternion(qNeutral);
+    this.refRollDeg = -Math.asin(THREE.MathUtils.clamp(this._right.y, -1, 1)) * RAD2DEG;
+    // Lock which screen axis projects horizontally so yaw never flips mid-ride
+    this.yawUseBackAxis = Math.abs(this._up.y) >= 0.7;
+    const h = this.yawUseBackAxis ? this._back : this._up;
+    this.refHeadingDeg = Math.atan2(-h.x, -h.z) * RAD2DEG;
     this.hasZero = true;
     this.filteredRollDeg = 0;
     this.filteredPitchDeg = 0;
@@ -106,12 +136,6 @@ export class SensorMathProcessor {
     this.prevYawInitialized = false;
     this.swingExtremeDeg = 0;
     this.swingDir = 0;
-    return true;
-  }
-
-  public cancelMultiSampleCalibration(): void {
-    this.calActive = false;
-    this.calSamples = 0;
   }
 
   public process(
@@ -122,50 +146,53 @@ export class SensorMathProcessor {
     nowSec: number,
     cal: ControllerCalibration
   ): ProcessedOrientation {
-    // 1) W3C DeviceOrientation Euler (Z-X'-Y'') -> Three.js Quaternion
-    this._euler.set(betaDeg * DEG2RAD, alphaDeg * DEG2RAD, -gammaDeg * DEG2RAD, 'YXZ');
+    // 1) Exact W3C DeviceOrientation intrinsic Z-X'-Y'' rotation: Rz(alpha) * Rx(beta) * Ry(gamma)
+    //    Three.js Euler('ZXY') with (x=beta, y=gamma, z=alpha) produces Rz(alpha)*Rx(beta)*Ry(gamma).
+    this._euler.set(betaDeg * DEG2RAD, gammaDeg * DEG2RAD, alphaDeg * DEG2RAD, 'ZXY');
     this._qDevice.setFromEuler(this._euler);
-    this._qDevice.multiply(this._qCorr);
+    // Compensate landscape/portrait screen orientation in device-screen Z axis
     this._qScreen.setFromAxisAngle(this._zAxis, -screenAngleDeg * DEG2RAD);
     this._qDevice.multiply(this._qScreen);
+    // Transform W3C Earth world -> Three.js world (East=+X, Sky=+Y, South=+Z toward player)
+    this._qWorld.copy(this._qCorr).multiply(this._qDevice);
 
     // Optional multi-sample zero calibration averaging (hemisphere aligned)
     if (this.calActive) {
       if (this.calSamples === 0) {
-        this.calRefQ.copy(this._qDevice);
+        this.calRefQ.copy(this._qWorld);
       }
-      const sign = this._qDevice.dot(this.calRefQ) < 0 ? -1 : 1;
-      this.calQx += this._qDevice.x * sign;
-      this.calQy += this._qDevice.y * sign;
-      this.calQz += this._qDevice.z * sign;
-      this.calQw += this._qDevice.w * sign;
+      const sign = this._qWorld.dot(this.calRefQ) < 0 ? -1 : 1;
+      this.calQx += this._qWorld.x * sign;
+      this.calQy += this._qWorld.y * sign;
+      this.calQz += this._qWorld.z * sign;
+      this.calQw += this._qWorld.w * sign;
       this.calSamples += 1;
     }
 
     if (!this.hasZero) {
-      this.zeroInvQ.copy(this._qDevice).invert();
-      this.hasZero = true;
+      this.captureZeroFrom(this._qWorld);
     }
 
-    // 2) Relative orientation from calibrated neutral hold
-    this._qRel.copy(this.zeroInvQ).multiply(this._qDevice);
-    this._forward.set(0, 0, -1).applyQuaternion(this._qRel);
-    this._right.set(1, 0, 0).applyQuaternion(this._qRel);
+    // 2) Gravity-aligned Roll: tilting left thumb down = negative (left carve), right thumb down = positive (right carve)
+    //    Works accurately whether held flat (0°), comfortably angled (45°), or near-vertical (80°)!
+    this._right.set(1, 0, 0).applyQuaternion(this._qWorld);
+    const absRollDeg = -Math.asin(THREE.MathUtils.clamp(this._right.y, -1, 1)) * RAD2DEG;
+    const rawRollDeg = (absRollDeg - this.refRollDeg) * (cal.invertRoll ? -1 : 1);
 
-    // Roll: tilting left produces negative value
-    const rawRollDeg =
-      -Math.asin(THREE.MathUtils.clamp(this._right.y, -1, 1)) * RAD2DEG * (cal.invertRoll ? -1 : 1);
+    // 3) Screen-local Pitch: pushing top edge away/forward = positive (accelerate), pulling back = negative (brake/cutback)
+    this._qRel.copy(this.zeroInvQ).multiply(this._qWorld);
+    this._relEuler.setFromQuaternion(this._qRel, 'XZY');
+    const rawPitchDeg = -this._relEuler.x * RAD2DEG * (cal.invertPitch ? -1 : 1);
 
-    // Pitch: pushing nose forward/down produces positive relative delta
-    const rawPitchDeg =
-      -Math.asin(THREE.MathUtils.clamp(this._forward.y, -1, 1)) * RAD2DEG * (cal.invertPitch ? -1 : 1);
-
-    // Yaw: singularity guard when holding phone nearly straight vertical
-    const horizMag = Math.hypot(this._forward.x, this._forward.z);
+    // 4) World-gravity Yaw around locked horizontal axis (for rhythmic pumping)
+    this._up.set(0, 1, 0).applyQuaternion(this._qWorld);
+    this._back.set(0, 0, -1).applyQuaternion(this._qWorld);
+    const h = this.yawUseBackAxis ? this._back : this._up;
+    const horizMag = Math.hypot(h.x, h.z);
     let rawYawDeg = this.filteredYawDeg;
     if (horizMag > 0.18) {
-      rawYawDeg =
-        Math.atan2(-this._forward.x, -this._forward.z) * RAD2DEG * (cal.invertYaw ? -1 : 1);
+      const headingDeg = Math.atan2(-h.x, -h.z) * RAD2DEG;
+      rawYawDeg = wrapDeg180(headingDeg - this.refHeadingDeg) * (cal.invertYaw ? -1 : 1);
     }
 
     // Spike clamping with shortest-angle wrap (±180 -> ±24)
@@ -174,7 +201,11 @@ export class SensorMathProcessor {
       this.filteredYawDeg = rawYawDeg;
       this.prevYawInitialized = true;
     }
-    const yawDiff = THREE.MathUtils.clamp(wrapDeg180(rawYawDeg - this.prevRawYawDeg), -SPIKE_CLAMP_DEG, SPIKE_CLAMP_DEG);
+    const yawDiff = THREE.MathUtils.clamp(
+      wrapDeg180(rawYawDeg - this.prevRawYawDeg),
+      -SPIKE_CLAMP_DEG,
+      SPIKE_CLAMP_DEG
+    );
     this.prevRawYawDeg = rawYawDeg;
 
     this.filteredRollDeg += (rawRollDeg - this.filteredRollDeg) * FILTER_ALPHA;
