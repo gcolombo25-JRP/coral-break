@@ -104,7 +104,8 @@ export function PhoneControllerView({ pin, initialMode = 'auto' }: PhoneControll
   const [isPortrait, setIsPortrait] = useState(() =>
     typeof window !== 'undefined' ? window.innerHeight > window.innerWidth * 1.05 : false
   );
-  const [hostPhase, setHostPhase] = useState<'title' | 'playing' | 'paused' | 'gameover'>('playing');
+  const [hostPhase, setHostPhase] = useState<'title' | 'playing' | 'practice' | 'paused' | 'gameover'>('playing');
+  const [calStepLabel, setCalStepLabel] = useState<string | null>(null);
   const [totalRacers, setTotalRacers] = useState(1);
   const [myRank, setMyRank] = useState(1);
   const [telemetry, setTelemetry] = useState<TelemetrySnapshot>({
@@ -196,6 +197,66 @@ export function PhoneControllerView({ pin, initialMode = 'auto' }: PhoneControll
     let disposed = false;
     let reconnectTimer: number | null = null;
 
+    const handleHostEvent = (msg: Record<string, unknown>) => {
+      if (msg.type === 'haptic' && Array.isArray(msg.pattern)) {
+        navigator.vibrate?.(msg.pattern as number[]);
+      } else if (msg.type === 'phase') {
+        if (
+          msg.phase === 'title' ||
+          msg.phase === 'playing' ||
+          msg.phase === 'practice' ||
+          msg.phase === 'paused' ||
+          msg.phase === 'gameover'
+        ) {
+          setHostPhase(msg.phase);
+          if (msg.phase !== 'practice') setCalStepLabel(null);
+        }
+        if (typeof msg.totalRacers === 'number') setTotalRacers(msg.totalRacers);
+        if (typeof msg.rank === 'number') setMyRank(msg.rank);
+      } else if (msg.type === 'cal_cmd') {
+        const action = msg.calAction;
+        if (action === 'step') {
+          setCalStepLabel(typeof msg.calLabel === 'string' ? msg.calLabel : null);
+        } else if (action === 'stop') {
+          setCalStepLabel(null);
+          setCalCountdown(false);
+          gyro.cancelMultiSampleCalibration();
+        } else if (action === 'begin_zero') {
+          setCalCountdown(true);
+          gyro.beginMultiSampleCalibration();
+          navigator.vibrate?.(15);
+        } else if (action === 'finish_zero') {
+          gyro.finishMultiSampleCalibration();
+          setCalCountdown(false);
+          navigator.vibrate?.([25, 35, 25]);
+        } else if (action === 'apply_cal' && msg.calibration && typeof msg.calibration === 'object') {
+          const patch = msg.calibration as Partial<ControllerCalibration>;
+          setCal((prev) => ({
+            rollSensitivity:
+              typeof patch.rollSensitivity === 'number'
+                ? Math.max(0.6, Math.min(2.2, patch.rollSensitivity))
+                : prev.rollSensitivity,
+            pitchSensitivity:
+              typeof patch.pitchSensitivity === 'number'
+                ? Math.max(0.5, Math.min(2.0, patch.pitchSensitivity))
+                : prev.pitchSensitivity,
+            deadzoneDeg:
+              typeof patch.deadzoneDeg === 'number'
+                ? Math.max(1, Math.min(10, patch.deadzoneDeg))
+                : prev.deadzoneDeg,
+            pumpThreshDeg:
+              typeof patch.pumpThreshDeg === 'number'
+                ? Math.max(8, Math.min(28, Math.round(patch.pumpThreshDeg)))
+                : prev.pumpThreshDeg,
+            invertRoll: typeof patch.invertRoll === 'boolean' ? patch.invertRoll : prev.invertRoll,
+            invertPitch: typeof patch.invertPitch === 'boolean' ? patch.invertPitch : prev.invertPitch,
+            invertYaw: typeof patch.invertYaw === 'boolean' ? patch.invertYaw : prev.invertYaw,
+          }));
+          navigator.vibrate?.([22, 40, 22]);
+        }
+      }
+    };
+
     const connectSupabase = () => {
       if (disposed || !supabase || !isSupabaseConfigured) return;
       setTransport('supabase');
@@ -205,19 +266,8 @@ export function PhoneControllerView({ pin, initialMode = 'auto' }: PhoneControll
       });
       chRef.current = ch;
       ch.on('broadcast', { event: 'host_event' }, ({ payload }) => {
-        if (payload?.type === 'haptic' && Array.isArray(payload.pattern)) {
-          navigator.vibrate?.(payload.pattern);
-        } else if (payload?.type === 'phase') {
-          if (
-            payload.phase === 'title' ||
-            payload.phase === 'playing' ||
-            payload.phase === 'paused' ||
-            payload.phase === 'gameover'
-          ) {
-            setHostPhase(payload.phase);
-          }
-          if (typeof payload.totalRacers === 'number') setTotalRacers(payload.totalRacers);
-          if (typeof payload.rank === 'number') setMyRank(payload.rank);
+        if (payload && typeof payload === 'object') {
+          handleHostEvent(payload as Record<string, unknown>);
         }
       }).subscribe((status) => {
         if (chRef.current !== ch) return;
@@ -251,19 +301,8 @@ export function PhoneControllerView({ pin, initialMode = 'auto' }: PhoneControll
             if (msg.type === 'assigned' && typeof msg.playerId === 'number') {
               playerIdRef.current = msg.playerId;
               setPlayerId(msg.playerId);
-            } else if (msg.type === 'haptic' && Array.isArray(msg.pattern)) {
-              navigator.vibrate?.(msg.pattern as number[]);
-            } else if (msg.type === 'phase') {
-              if (
-                msg.phase === 'title' ||
-                msg.phase === 'playing' ||
-                msg.phase === 'paused' ||
-                msg.phase === 'gameover'
-              ) {
-                setHostPhase(msg.phase);
-              }
-              if (typeof msg.totalRacers === 'number') setTotalRacers(msg.totalRacers);
-              if (typeof msg.rank === 'number') setMyRank(msg.rank);
+            } else {
+              handleHostEvent(msg);
             }
           });
 
@@ -321,19 +360,8 @@ export function PhoneControllerView({ pin, initialMode = 'auto' }: PhoneControll
             if (msg.type === 'assigned' && typeof msg.playerId === 'number') {
               playerIdRef.current = msg.playerId;
               setPlayerId(msg.playerId);
-            } else if (msg.type === 'haptic' && Array.isArray(msg.pattern)) {
-              navigator.vibrate?.(msg.pattern as number[]);
-            } else if (msg.type === 'phase') {
-              if (
-                msg.phase === 'title' ||
-                msg.phase === 'playing' ||
-                msg.phase === 'paused' ||
-                msg.phase === 'gameover'
-              ) {
-                setHostPhase(msg.phase);
-              }
-              if (typeof msg.totalRacers === 'number') setTotalRacers(msg.totalRacers);
-              if (typeof msg.rank === 'number') setMyRank(msg.rank);
+            } else {
+              handleHostEvent(msg);
             }
           } catch {
             // ignore
@@ -397,6 +425,9 @@ export function PhoneControllerView({ pin, initialMode = 'auto' }: PhoneControll
           rollDeg: useFallback ? fallbackCarveRef.current * 28 : sample.rollDeg,
           pitchDeg: sample.pitchDeg,
           yawDeg: sample.yawDeg,
+          rawRollDeg: useFallback ? fallbackCarveRef.current * 28 : (sample.rawRollDeg ?? sample.rollDeg),
+          rawPitchDeg: sample.rawPitchDeg ?? sample.pitchDeg,
+          rawYawDeg: sample.rawYawDeg ?? sample.yawDeg,
           rollNormalized: useFallback ? fallbackCarveRef.current : sample.rollNormalized,
           pitchNormalized: sample.pitchNormalized,
           crouchHeld: crouchRef.current,
@@ -711,6 +742,14 @@ export function PhoneControllerView({ pin, initialMode = 'auto' }: PhoneControll
           )}
         </div>
       </header>
+
+      {/* Live Calibration Hint Banner (driven by PC Practice Wizard) */}
+      {calStepLabel && (
+        <div className="phone-cal-banner" id="phone-cal-banner" role="status">
+          <Compass size={14} />
+          <span>{calCountdown ? '움직이지 말고 1.5초 유지 중...' : calStepLabel}</span>
+        </div>
+      )}
 
       {/* Main Landscape Gamepad Layout */}
       <div className="phone-ctrl-grid">

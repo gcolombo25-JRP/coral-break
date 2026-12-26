@@ -1,4 +1,4 @@
-export type GamePhase = 'title' | 'playing' | 'paused' | 'gameover';
+export type GamePhase = 'title' | 'playing' | 'practice' | 'paused' | 'gameover';
 
 export type BoardSkinId = 'coral' | 'mint' | 'lagoon' | 'sunburst';
 

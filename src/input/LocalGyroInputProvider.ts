@@ -124,6 +124,9 @@ export class LocalGyroInputProvider {
     this._result.rollDeg = out.rollDeg;
     this._result.pitchDeg = out.pitchDeg;
     this._result.yawDeg = out.yawDeg;
+    this._result.rawRollDeg = out.rawRollDeg;
+    this._result.rawPitchDeg = out.rawPitchDeg;
+    this._result.rawYawDeg = out.rawYawDeg;
     this._result.rollNormalized = out.rollNormalized;
     this._result.pitchNormalized = out.pitchNormalized;
     this._result.cadence.pulse = out.cadence.pulse;

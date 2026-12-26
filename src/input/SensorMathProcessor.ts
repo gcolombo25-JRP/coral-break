@@ -12,6 +12,9 @@ export interface ProcessedOrientation {
   rollDeg: number;
   pitchDeg: number;
   yawDeg: number;
+  rawRollDeg: number;
+  rawPitchDeg: number;
+  rawYawDeg: number;
   rollNormalized: number;
   pitchNormalized: number;
   cadence: PulseEvent;
@@ -72,6 +75,9 @@ export class SensorMathProcessor {
     rollDeg: 0,
     pitchDeg: 0,
     yawDeg: 0,
+    rawRollDeg: 0,
+    rawPitchDeg: 0,
+    rawYawDeg: 0,
     rollNormalized: 0,
     pitchNormalized: 0,
     cadence: {
@@ -277,6 +283,9 @@ export class SensorMathProcessor {
     this._out.rollDeg = this.filteredRollDeg;
     this._out.pitchDeg = this.filteredPitchDeg;
     this._out.yawDeg = this.filteredYawDeg;
+    this._out.rawRollDeg = this.filteredRollDeg * (cal.invertRoll ? -1 : 1);
+    this._out.rawPitchDeg = this.filteredPitchDeg * (cal.invertPitch ? -1 : 1);
+    this._out.rawYawDeg = this.filteredYawDeg * (cal.invertYaw ? -1 : 1);
     this._out.rollNormalized = rollNorm;
     this._out.pitchNormalized = pitchNorm;
     this._out.cadence.pulse = pulse;

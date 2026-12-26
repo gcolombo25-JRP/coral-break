@@ -1,8 +1,9 @@
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   Camera,
   ChevronLeft,
   ChevronRight,
+  Compass,
   Flame,
   Heart,
   Maximize2,
@@ -21,11 +22,12 @@ import { SurfEngine } from './game/SurfEngine';
 import { BOARD_SKINS, MAX_LIVES, WAVE_SETS } from './game/constants';
 import { fetchTopScores, submitScore, type ScoreRecord } from './game/leaderboard';
 import { isSupabaseConfigured } from './lib/supabase';
+import { CalibrationWizard } from './components/CalibrationWizard';
 import { RemotePairingModal } from './components/RemotePairingModal';
 import { VirtualPhonePanel } from './components/VirtualPhonePanel';
 import { SurfRemoteHub, type RemoteHubStatus } from './input/RemoteHub';
 import { VirtualPhoneInputProvider } from './input/VirtualPhoneInputProvider';
-import type { RemoteTransportMode } from './input/IControllerInputProvider';
+import type { RemoteHostEvent, RemoteTransportMode } from './input/IControllerInputProvider';
 import type { GameHudState } from './types/game';
 
 function isTouchMobile(): boolean {
@@ -119,6 +121,7 @@ export function App() {
   // Auto-open non-blocking QR side dock on desktop start; keep closed by default on mobile
   const [showRemoteModal, setShowRemoteModal] = useState(() => !isTouchMobile());
   const [totalRacers, setTotalRacers] = useState(1);
+  const [calTargetSlot, setCalTargetSlot] = useState(1);
   const [showVirtualPhone, setShowVirtualPhone] = useState(true);
   const [dismissPortraitHint, setDismissPortraitHint] = useState(false);
   const [isMobilePortrait, setIsMobilePortrait] = useState(() =>
@@ -249,6 +252,23 @@ export function App() {
     setScoreStatus('idle');
     engineRef.current?.startGame();
   };
+  const handleStartPractice = (slot?: number) => {
+    const target = slot ?? remoteStatus.slots[0] ?? 1;
+    setCalTargetSlot(target);
+    setShowVirtualPhone(true);
+    engineRef.current?.startPractice(target - 1);
+  };
+  const handleChangeCalSlot = (slot: number) => {
+    setCalTargetSlot(slot);
+    engineRef.current?.setPracticeSlot(slot - 1);
+  };
+  const sendHostEvent = useCallback((evt: RemoteHostEvent) => {
+    remoteHubRef.current?.sendHostEvent(evt);
+  }, []);
+  const getSlotProvider = useCallback(
+    (slot: number) => remoteHubRef.current?.slots[slot - 1] ?? null,
+    []
+  );
   const handlePause = () => engineRef.current?.togglePause();
   const handleHome = () => engineRef.current?.returnToTitle();
   const handleSkin = (id: GameHudState['boardSkin']) => engineRef.current?.setBoardSkin(id);
@@ -490,6 +510,74 @@ export function App() {
         </div>
       )}
 
+      {/* Practice & Guided Calibration Mode */}
+      {hud.phase === 'practice' && (
+        <div className="hud-layer practice-hud" id="practice-hud">
+          <div className="hud-top">
+            <div className="hud-cluster">
+              <div className="glass-pill set-badge practice-badge" id="practice-mode-pill">
+                <Compass size={15} color="#08b3a8" />
+                <span>연습장 모드</span>
+                <span className="dot-sep" />
+                <span>장애물 OFF</span>
+              </div>
+            </div>
+
+            <div className="hud-top-right-col">
+              <div className="hud-cluster">
+                <button
+                  id="btn-practice-remote"
+                  className={`icon-btn remote-icon-btn ${remoteStatus.count > 0 ? 'connected' : ''}`}
+                  onClick={() => setShowRemoteModal((v) => !v)}
+                  title="스마트폰 자이로 컨트롤러 연결"
+                  aria-label="스마트폰 컨트롤러"
+                >
+                  <Smartphone size={18} />
+                  {remoteStatus.count > 0 && <span className="remote-dot" />}
+                </button>
+                <button
+                  id="btn-practice-camera"
+                  className="icon-btn"
+                  onClick={handleCamera}
+                  title={`카메라 전환: ${CAMERA_LABELS[hud.cameraMode]} (C)`}
+                  aria-label="카메라 전환"
+                >
+                  <Camera size={18} />
+                </button>
+                <button
+                  id="btn-practice-mute"
+                  className="icon-btn"
+                  onClick={handleMute}
+                  title={hud.muted ? '소리 켜기 (M)' : '음소거 (M)'}
+                  aria-label="소리 토글"
+                >
+                  {hud.muted ? <VolumeX size={18} /> : <Volume2 size={18} />}
+                </button>
+              </div>
+
+              <VirtualPhonePanel
+                provider={virtualProvider}
+                getRemoteProvider={() => remoteHubRef.current?.slots[calTargetSlot - 1] ?? null}
+                remoteConnected={remoteStatus.count > 0}
+                expanded={showVirtualPhone}
+                onToggleExpanded={() => setShowVirtualPhone((v) => !v)}
+              />
+            </div>
+          </div>
+
+          <CalibrationWizard
+            connectedSlots={remoteStatus.slots}
+            targetSlot={calTargetSlot}
+            onChangeTargetSlot={handleChangeCalSlot}
+            getSlotProvider={getSlotProvider}
+            virtualProvider={virtualProvider}
+            sendHostEvent={sendHostEvent}
+            onStartGame={handleStart}
+            onExit={handleHome}
+          />
+        </div>
+      )}
+
       {/* Title Screen — floats cleanly over the live 3D emerald wave */}
       {hud.phase === 'title' && (
         <section className="overlay-screen" id="title-screen">
@@ -518,19 +606,30 @@ export function App() {
               <span>서핑 시작</span>
             </button>
 
-            <button
-              id="btn-title-remote"
-              className="title-remote-btn"
-              onClick={() => setShowRemoteModal(true)}
-            >
-              <Smartphone size={16} />
-              <span>
-                {remoteStatus.count > 0
-                  ? `폰 컨트롤러 연결됨 (${remoteStatus.count}대)`
-                  : '폰 자이로 컨트롤러 연결'}
-              </span>
-              {remoteStatus.count > 0 && <span className="status-dot online" />}
-            </button>
+            <div className="title-secondary-row">
+              <button
+                id="btn-title-remote"
+                className="title-remote-btn"
+                onClick={() => setShowRemoteModal(true)}
+              >
+                <Smartphone size={16} />
+                <span>
+                  {remoteStatus.count > 0
+                    ? `폰 컨트롤러 (${remoteStatus.count}대)`
+                    : '폰 컨트롤러 연결'}
+                </span>
+                {remoteStatus.count > 0 && <span className="status-dot online" />}
+              </button>
+
+              <button
+                id="btn-title-practice"
+                className="title-remote-btn practice-entry-btn"
+                onClick={() => handleStartPractice()}
+              >
+                <Compass size={16} />
+                <span>연습장 · 센서 보정</span>
+              </button>
+            </div>
 
             {hud.bestScore > 0 && (
               <div className="title-best">
@@ -547,7 +646,7 @@ export function App() {
         <RemotePairingModal
           status={remoteStatus}
           totalRacers={totalRacers}
-          inGame={hud.phase === 'playing'}
+          inGame={hud.phase === 'playing' || hud.phase === 'practice'}
           onChangeTotalRacers={handleChangeTotalRacers}
           onClose={() => setShowRemoteModal(false)}
           onRegeneratePin={handleRegeneratePin}
@@ -599,6 +698,9 @@ export function App() {
               </button>
               <button id="btn-pause-restart" className="secondary-btn" onClick={handleStart}>
                 처음부터 다시
+              </button>
+              <button id="btn-pause-practice" className="secondary-btn" onClick={() => handleStartPractice()}>
+                연습장 · 센서 보정
               </button>
               <button id="btn-pause-home" className="secondary-btn" onClick={handleHome}>
                 타이틀로 돌아가기

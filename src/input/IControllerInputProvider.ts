@@ -31,6 +31,10 @@ export interface ControllerInput {
   cadence: PulseEvent;
   hasGyroSignal: boolean;
   permissionState: GyroPermissionState;
+  /** Un-inverted filtered angles (deg) for accurate guided calibration auto-invert */
+  rawRollDeg?: number;
+  rawPitchDeg?: number;
+  rawYawDeg?: number;
 }
 
 export interface RemoteSensorPacket extends Omit<ControllerInput, 'permissionState'> {
@@ -39,13 +43,19 @@ export interface RemoteSensorPacket extends Omit<ControllerInput, 'permissionSta
   ts?: number;
 }
 
+export type CalibrationHostAction = 'begin_zero' | 'finish_zero' | 'apply_cal' | 'step' | 'stop';
+
 export interface RemoteHostEvent {
-  type: 'haptic' | 'phase';
+  type: 'haptic' | 'phase' | 'cal_cmd';
   playerId?: number;
   pattern?: number[];
-  phase?: 'title' | 'playing' | 'paused' | 'gameover';
+  phase?: 'title' | 'playing' | 'practice' | 'paused' | 'gameover';
   totalRacers?: number;
   rank?: number;
+  calAction?: CalibrationHostAction;
+  calStep?: string;
+  calLabel?: string;
+  calibration?: Partial<ControllerCalibration>;
 }
 
 export interface RemoteRoomConfigPacket {

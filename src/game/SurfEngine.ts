@@ -67,6 +67,7 @@ export class SurfEngine {
   private audio: SurfAudioEngine;
   private remoteSlots: RemoteSlotInputProvider[] = [];
   private totalRacers = 1;
+  private practiceSlot = 0;
 
   private hemiLight: THREE.HemisphereLight;
   private sunLight: THREE.DirectionalLight;
@@ -404,6 +405,69 @@ export class SurfEngine {
     this.emitHud();
   }
 
+  public startPractice(targetSlot = 0): void {
+    this.audio.unlock();
+    this.clearEntities();
+
+    this.phase = 'practice';
+    this.practiceSlot = Math.max(0, Math.min(7, Math.floor(targetSlot)));
+    this.waveSet = 1;
+    this.setName = WAVE_SETS[0].name;
+    this.speed = WAVE_SETS[0].baseSpeed;
+    this.lives = MAX_LIVES;
+    this.runDistance = 0;
+    this.gameoverRestartLock = 0;
+
+    this.surferU = 0.34;
+    this.surferVelU = 0;
+    this.airOffset = 0;
+    this.velY = 0;
+    this.airborne = false;
+    this.lean = 0;
+    this.crouch = 0;
+    this.spinAngle = 0;
+    this.targetSpin = 0;
+    this.flipAngle = 0;
+    this.targetFlip = 0;
+    this.airTricksCount = 0;
+    this.airTrickNames = [];
+
+    this.inBarrel = false;
+    this.wasInBarrel = false;
+    this.barrelProgress = 0;
+    this.invulnTimer = 0;
+    this.wipeoutFlashTimer = 0;
+    this.cameraShake = 0;
+    this.cameraRoll = 0;
+    this.fovKick = 0;
+    this.swellPhase = 'calm';
+    this.swellBoost = 0;
+    this.waveSection = 'peeling';
+    this.peelZ = 9.0;
+    this.peelWidth = 12.5;
+    this.sectionEnergy = 1.0;
+    this.collapseStrength = 0.65;
+    this.inWhitewater = false;
+    this.whitewaterAmount = 0;
+    this.waveCatchPressure = 0;
+    this.waveFadeAmount = 0;
+    this.trickToast = null;
+    this.toastTimer = 0;
+    this.spawnTimer = 1.2;
+
+    // Gentle non-punishing target shells to help visualize carving lines
+    for (let i = 0; i < 4; i++) {
+      this.spawnEntity('shell', 0.34 + Math.sin(i * 0.9) * 0.14, -24 - i * 9, 0.72);
+    }
+
+    this.racerPool.reset(1);
+    this.emitHud();
+  }
+
+  public setPracticeSlot(slotIdx: number): void {
+    this.practiceSlot = Math.max(0, Math.min(7, Math.floor(slotIdx)));
+  }
+
   public togglePause(): void {
     if (this.phase === 'playing') {
       this.phase = 'paused';
@@ -472,7 +536,7 @@ export class SurfEngine {
 
   public triggerJump(): void {
     this.audio.unlock();
-    if (this.phase !== 'playing') return;
+    if (this.phase !== 'playing' && this.phase !== 'practice') return;
     this.performJump();
   }
 
@@ -501,7 +565,7 @@ export class SurfEngine {
   }
 
   public triggerTrick(type: 'spin' | 'flip'): void {
-    if (this.phase !== 'playing' || !this.airborne) return;
+    if ((this.phase !== 'playing' && this.phase !== 'practice') || !this.airborne) return;
     if (type === 'spin') {
       this.performAirSpin(1);
     } else {
@@ -524,6 +588,8 @@ export class SurfEngine {
     if (code === 'Escape' || code === 'KeyP') {
       if (!e.repeat && (this.phase === 'playing' || this.phase === 'paused')) {
         this.togglePause();
+      } else if (!e.repeat && this.phase === 'practice' && code === 'Escape') {
+        this.returnToTitle();
       }
       return;
     }
@@ -548,7 +614,7 @@ export class SurfEngine {
       return;
     }
 
-    if (this.phase !== 'playing' || isRepeat) return;
+    if ((this.phase !== 'playing' && this.phase !== 'practice') || isRepeat) return;
 
     if (code === 'Space') {
       this.performJump();
@@ -663,6 +729,7 @@ export class SurfEngine {
   }
 
   private addScore(basePoints: number): void {
+    if (this.phase !== 'playing') return;
     const pts = Math.round(basePoints * this.combo);
     this.score += pts;
     if (this.score > this.bestScore) {
@@ -793,6 +860,8 @@ export class SurfEngine {
 
   private updateSimulation(dt: number): void {
     const isPlaying = this.phase === 'playing';
+    const isPractice = this.phase === 'practice';
+    const isRiding = isPlaying || isPractice;
     const isTitle = this.phase === 'title';
 
     // 1. Wave Set progression, Big Swell events & dynamic time-of-day theme selection
@@ -845,6 +914,18 @@ export class SurfEngine {
             Math.random() * (BIG_SWELL_INTERVAL_MAX - BIG_SWELL_INTERVAL_MIN);
         }
       }
+    } else if (isPractice) {
+      // Calm, consistent emerald pocket for focused sensor calibration
+      this.swellBoost = THREE.MathUtils.lerp(this.swellBoost, 0.04, Math.min(1, dt * 1.2));
+      this.peelZ = THREE.MathUtils.lerp(this.peelZ, 9.5 + Math.sin(this.elapsedTime * 0.4) * 2.2, Math.min(1, dt * 1.2));
+      this.peelWidth = THREE.MathUtils.lerp(this.peelWidth, 12.8, Math.min(1, dt * 1.2));
+      this.sectionEnergy = THREE.MathUtils.lerp(this.sectionEnergy, 1.0, Math.min(1, dt * 1.2));
+      this.collapseStrength = THREE.MathUtils.lerp(this.collapseStrength, 0.62, Math.min(1, dt * 1.2));
+      this.waveSection = 'peeling';
+      this.waveCatchPressure = 0;
+      this.waveFadeAmount = 0;
+      this.inWhitewater = false;
+      this.whitewaterAmount = 0;
     } else if (isTitle) {
       // Gentle living breathing swell on the title screen postcard
       this.swellBoost = 0.08 + Math.sin(this.elapsedTime * 0.22) * 0.08;
@@ -971,8 +1052,14 @@ export class SurfEngine {
     let remoteCrouch = false;
     let remotePumpHeld = false;
 
+    const practiceRemote =
+      isPractice && this.remoteSlots[this.practiceSlot] && this.remoteSlots[this.practiceSlot].isActive()
+        ? this.remoteSlots[this.practiceSlot]
+        : null;
     const activeController =
-      this.remoteProvider && this.remoteProvider.isActive()
+      practiceRemote
+        ? practiceRemote
+        : this.remoteProvider && this.remoteProvider.isActive()
         ? this.remoteProvider
         : this.virtualProvider && this.virtualProvider.isActive()
         ? this.virtualProvider
@@ -980,7 +1067,7 @@ export class SurfEngine {
 
     if (activeController) {
       const rIn = activeController.sample();
-      if (isPlaying) {
+      if (isRiding) {
         remoteRoll = THREE.MathUtils.clamp(rIn.rollNormalized, -1, 1);
         remotePitch = THREE.MathUtils.clamp(rIn.pitchNormalized, -1, 1);
         remoteCrouch = rIn.crouchHeld;
@@ -1042,7 +1129,7 @@ export class SurfEngine {
       this.lean = THREE.MathUtils.lerp(this.lean, this.surferVelU * 3.8, dt * 6);
       this.crouch = THREE.MathUtils.lerp(this.crouch, 0.2 + Math.sin(this.elapsedTime * 1.1) * 0.1, dt * 4);
       this.speed = 18 + this.swellBoost * 2.5;
-    } else if (isPlaying) {
+    } else if (isRiding) {
       const keySteer = (right ? 1 : 0) - (left ? 1 : 0);
       const steer = THREE.MathUtils.clamp(keySteer + remoteRoll, -1, 1);
       const accelU = this.airborne ? 0.55 : 2.25;
@@ -1088,51 +1175,53 @@ export class SurfEngine {
       }
 
       // Dynamic stall response: big waves overtake & crash; gentle waves subside & flatten
-      if (this.overtakeWarnCooldown > 0) this.overtakeWarnCooldown -= dt;
-      if (this.fadeWarnCooldown > 0) this.fadeWarnCooldown -= dt;
+      if (isPlaying) {
+        if (this.overtakeWarnCooldown > 0) this.overtakeWarnCooldown -= dt;
+        if (this.fadeWarnCooldown > 0) this.fadeWarnCooldown -= dt;
 
-      const stallPace = activeSet.baseSpeed * 0.8;
-      const slowRatio = THREE.MathUtils.clamp((stallPace - this.speed) / 5.5, 0, 1);
-      const isSlowOrStalled = !this.airborne && (stall || slowRatio > 0.12);
-      const isPowerfulWave =
-        this.waveSection === 'barrel' ||
-        this.waveSection === 'closeout' ||
-        this.waveSection === 'jacking' ||
-        this.swellBoost > 0.24 ||
-        this.sectionEnergy >= 1.04;
+        const stallPace = activeSet.baseSpeed * 0.8;
+        const slowRatio = THREE.MathUtils.clamp((stallPace - this.speed) / 5.5, 0, 1);
+        const isSlowOrStalled = !this.airborne && (stall || slowRatio > 0.12);
+        const isPowerfulWave =
+          this.waveSection === 'barrel' ||
+          this.waveSection === 'closeout' ||
+          this.waveSection === 'jacking' ||
+          this.swellBoost > 0.24 ||
+          this.sectionEnergy >= 1.04;
 
-      if (isSlowOrStalled && isPowerfulWave) {
-        const riseRate = 0.26 + slowRatio * 0.45 + (stall ? 0.22 : 0) + this.swellBoost * 0.12;
-        this.waveCatchPressure = Math.min(1, this.waveCatchPressure + dt * riseRate);
-        this.waveFadeAmount = Math.max(0, this.waveFadeAmount - dt * 0.85);
-        // Active breaking lip surges ominously forward toward the stalled surfer!
-        this.peelZ = THREE.MathUtils.lerp(this.peelZ, 0.2, Math.min(1, dt * (1.2 + this.waveCatchPressure * 2.2)));
-        this.cameraShake = Math.max(this.cameraShake, this.waveCatchPressure * 0.28);
-        if (this.waveCatchPressure > 0.35 && this.overtakeWarnCooldown <= 0) {
-          this.overtakeWarnCooldown = 2.6;
-          this.audio.playWaveOvertakeWarning();
-          this.dropletTimer = Math.max(this.dropletTimer, 0.5);
+        if (isSlowOrStalled && isPowerfulWave) {
+          const riseRate = 0.26 + slowRatio * 0.45 + (stall ? 0.22 : 0) + this.swellBoost * 0.12;
+          this.waveCatchPressure = Math.min(1, this.waveCatchPressure + dt * riseRate);
+          this.waveFadeAmount = Math.max(0, this.waveFadeAmount - dt * 0.85);
+          // Active breaking lip surges ominously forward toward the stalled surfer!
+          this.peelZ = THREE.MathUtils.lerp(this.peelZ, 0.2, Math.min(1, dt * (1.2 + this.waveCatchPressure * 2.2)));
+          this.cameraShake = Math.max(this.cameraShake, this.waveCatchPressure * 0.28);
+          if (this.waveCatchPressure > 0.35 && this.overtakeWarnCooldown <= 0) {
+            this.overtakeWarnCooldown = 2.6;
+            this.audio.playWaveOvertakeWarning();
+            this.dropletTimer = Math.max(this.dropletTimer, 0.5);
+          }
+          if (this.waveCatchPressure >= 1.0 && this.invulnTimer <= 0) {
+            this.waveCatchPressure = 0;
+            this.peelZ = 14.5;
+            this.speed = activeSet.baseSpeed + 2.5;
+            this.audio.playLipCrash(1.0);
+            this.handleWipeoutHit(this._wavePos, '파도에 덮쳤어요!');
+          }
+        } else if (isSlowOrStalled && !isPowerfulWave) {
+          const fadeRate = 0.3 + slowRatio * 0.34 + (stall ? 0.16 : 0);
+          this.waveFadeAmount = Math.min(0.95, this.waveFadeAmount + dt * fadeRate);
+          this.waveCatchPressure = Math.max(0, this.waveCatchPressure - dt * 0.75);
+          if (this.waveFadeAmount > 0.38 && this.fadeWarnCooldown <= 0) {
+            this.fadeWarnCooldown = 3.8;
+            this.audio.playWaveFade();
+          }
+        } else {
+          // Pumping / riding fast recovers wave height and escapes overtaking lip
+          const recoverRate = pump ? 1.05 : 0.58;
+          this.waveCatchPressure = Math.max(0, this.waveCatchPressure - dt * recoverRate);
+          this.waveFadeAmount = Math.max(0, this.waveFadeAmount - dt * recoverRate);
         }
-        if (this.waveCatchPressure >= 1.0 && this.invulnTimer <= 0) {
-          this.waveCatchPressure = 0;
-          this.peelZ = 14.5;
-          this.speed = activeSet.baseSpeed + 2.5;
-          this.audio.playLipCrash(1.0);
-          this.handleWipeoutHit(this._wavePos, '파도에 덮쳤어요!');
-        }
-      } else if (isSlowOrStalled && !isPowerfulWave) {
-        const fadeRate = 0.3 + slowRatio * 0.34 + (stall ? 0.16 : 0);
-        this.waveFadeAmount = Math.min(0.95, this.waveFadeAmount + dt * fadeRate);
-        this.waveCatchPressure = Math.max(0, this.waveCatchPressure - dt * 0.75);
-        if (this.waveFadeAmount > 0.38 && this.fadeWarnCooldown <= 0) {
-          this.fadeWarnCooldown = 3.8;
-          this.audio.playWaveFade();
-        }
-      } else {
-        // Pumping / riding fast recovers wave height and escapes overtaking lip
-        const recoverRate = pump ? 1.05 : 0.58;
-        this.waveCatchPressure = Math.max(0, this.waveCatchPressure - dt * recoverRate);
-        this.waveFadeAmount = Math.max(0, this.waveFadeAmount - dt * recoverRate);
       }
     } else {
       // Game over: gentle deceleration coast
@@ -1331,13 +1420,13 @@ export class SurfEngine {
       this._wavePos.z
     );
 
-    // Update P2–P8 remote/AI racers on the shared wave surface
+    // Update P2–P8 remote/AI racers on the shared wave surface (hidden during solo calibration practice)
     this.racerPool.update({
       dt,
       time: this.elapsedTime,
       isPlaying,
       isTitle,
-      totalRacers: this.totalRacers,
+      totalRacers: isPractice ? 1 : this.totalRacers,
       waveSet: this.waveSet,
       swellBoost: this.swellBoost,
       p1U: this.surferU,
@@ -1522,6 +1611,16 @@ export class SurfEngine {
         this.spawnWavePattern(waveParams);
         this.spawnTimer = THREE.MathUtils.clamp(1.65 - (this.waveSet - 1) * 0.16, 1.05, 1.65);
       }
+    } else if (isPractice) {
+      this.spawnTimer -= dt;
+      if (this.spawnTimer <= 0) {
+        const dir = Math.random() > 0.5 ? 1 : -1;
+        for (let i = 0; i < 3; i++) {
+          const u = THREE.MathUtils.clamp(0.34 + dir * (i - 1) * 0.11, 0.18, 0.58);
+          this.spawnEntity('shell', u, -78 - i * 8, 0.72);
+        }
+        this.spawnTimer = 2.8;
+      }
     }
 
     for (let i = this.entities.length - 1; i >= 0; i--) {
@@ -1552,7 +1651,7 @@ export class SurfEngine {
       }
 
       // Collision check near surfer (z ≈ 0)
-      if (isPlaying && !e.collected && Math.abs(e.z) < 1.95) {
+      if (isRiding && !e.collected && Math.abs(e.z) < 1.95) {
         const dx = this.surfer.root.position.x - e.mesh.position.x;
         const dy = this.surfer.root.position.y + 0.7 - e.mesh.position.y;
         const dist = Math.hypot(dx, dy);
@@ -1561,11 +1660,13 @@ export class SurfEngine {
           if (e.kind === 'shell') {
             e.collected = true;
             this.scene.remove(e.mesh);
-            this.shellsCollected += 1;
-            this.bumpCombo(0);
-            this.comboTimer = 4.6;
-            this.addScore(100);
-            this.audio.playShell(this.combo);
+            if (isPlaying) {
+              this.shellsCollected += 1;
+              this.bumpCombo(0);
+              this.comboTimer = 4.6;
+              this.addScore(100);
+            }
+            this.audio.playShell(isPlaying ? this.combo : 1);
             this.particles.burst({
               pos: e.mesh.position,
               count: 14,
@@ -1591,9 +1692,11 @@ export class SurfEngine {
           } else if (e.kind === 'ring') {
             e.collected = true;
             this.scene.remove(e.mesh);
-            this.bumpCombo(1);
-            this.addScore(300);
-            this.showToast('선 링 통과!', 300 * this.combo);
+            if (isPlaying) {
+              this.bumpCombo(1);
+              this.addScore(300);
+              this.showToast('선 링 통과!', 300 * this.combo);
+            }
             this.audio.playRing();
             this.particles.burst({
               pos: e.mesh.position,
@@ -1617,7 +1720,7 @@ export class SurfEngine {
               color: 0xd9ffff,
               kind: 'drop',
             });
-          } else if (this.invulnTimer <= 0) {
+          } else if (isPlaying && this.invulnTimer <= 0) {
             // Hazard wipeout hit
             e.collected = true;
             this.handleWipeoutHit(e.mesh.position);
@@ -1675,6 +1778,7 @@ export class SurfEngine {
   }
 
   private handleWipeoutHit(pos: THREE.Vector3, message = '스플래시! 주의하세요'): void {
+    if (this.phase !== 'playing') return;
     this.lives -= 1;
     this.combo = 1;
     this.comboTimer = 0;
@@ -1793,7 +1897,7 @@ export class SurfEngine {
       lookZ = -24;
       targetFov = 56;
       targetRoll = Math.sin(this.elapsedTime * 0.22) * 0.012;
-    } else if (this.phase === 'playing') {
+    } else if (this.phase === 'playing' || this.phase === 'practice') {
       const breathRoll = Math.sin(this.elapsedTime * 1.35) * (0.006 + this.swellBoost * 0.012);
       const barrelTilt = this.inBarrel ? 0.042 : 0;
       targetRoll = THREE.MathUtils.clamp(-this.lean * 0.055 + barrelTilt + breathRoll, -0.11, 0.11);

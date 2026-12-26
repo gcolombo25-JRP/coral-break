@@ -101,6 +101,9 @@ export class RemoteSlotInputProvider {
     this.latest.rollDeg = Number.isFinite(msg.rollDeg) ? msg.rollDeg : 0;
     this.latest.yawDeg = Number.isFinite(msg.yawDeg) ? msg.yawDeg : 0;
     this.latest.pitchDeg = Number.isFinite(msg.pitchDeg) ? msg.pitchDeg : 0;
+    this.latest.rawRollDeg = Number.isFinite(msg.rawRollDeg) ? msg.rawRollDeg : this.latest.rollDeg;
+    this.latest.rawPitchDeg = Number.isFinite(msg.rawPitchDeg) ? msg.rawPitchDeg : this.latest.pitchDeg;
+    this.latest.rawYawDeg = Number.isFinite(msg.rawYawDeg) ? msg.rawYawDeg : this.latest.yawDeg;
     this.latest.rollNormalized = Number.isFinite(msg.rollNormalized) ? msg.rollNormalized : 0;
     this.latest.pitchNormalized = Number.isFinite(msg.pitchNormalized) ? msg.pitchNormalized : 0;
     this.latest.crouchHeld = Boolean(msg.crouchHeld);
@@ -117,6 +120,9 @@ export class RemoteSlotInputProvider {
     this.output.rollDeg = this.latest.rollDeg;
     this.output.yawDeg = this.latest.yawDeg;
     this.output.pitchDeg = this.latest.pitchDeg;
+    this.output.rawRollDeg = this.latest.rawRollDeg;
+    this.output.rawPitchDeg = this.latest.rawPitchDeg;
+    this.output.rawYawDeg = this.latest.rawYawDeg;
     this.output.rollNormalized = this.latest.rollNormalized;
     this.output.pitchNormalized = this.latest.pitchNormalized;
     this.output.crouchHeld = this.latest.crouchHeld;
