@@ -162,23 +162,20 @@ export class RemoteSlotInputProvider {
 }
 
 /**
- * Triple-transport PC Host hub routing P1–P4 phone controllers:
+ * Triple-transport PC Host hub routing P1–P8 phone controllers:
  * - Local LAN: Vite `/ws-remote` WebSocket relay (zero-setup same Wi-Fi)
  * - Zero-config Cloud: PeerJS WebRTC direct P2P (works on Cloudflare Pages with ZERO env vars!)
  * - Optional Cloud: Supabase Realtime Broadcast (`coral-break-remote-${pin}`) when configured
  */
+export const MAX_REMOTE_SLOTS = 8;
+
+type RoomConfigListener = (totalRacers: number) => void;
+
 export class SurfRemoteHub {
-  public readonly slots: [
-    RemoteSlotInputProvider,
-    RemoteSlotInputProvider,
-    RemoteSlotInputProvider,
-    RemoteSlotInputProvider,
-  ] = [
-    new RemoteSlotInputProvider(),
-    new RemoteSlotInputProvider(),
-    new RemoteSlotInputProvider(),
-    new RemoteSlotInputProvider(),
-  ];
+  public readonly slots: RemoteSlotInputProvider[] = Array.from(
+    { length: MAX_REMOTE_SLOTS },
+    () => new RemoteSlotInputProvider()
+  );
 
   private pin: string;
   private requestedMode: RemoteTransportMode = 'auto';
@@ -195,9 +192,22 @@ export class SurfRemoteHub {
   private pruneTimer: number | null = null;
   private disposed = false;
   private listeners = new Set<StatusListener>();
+  private roomConfigListeners = new Set<RoomConfigListener>();
 
   constructor(pin = getOrCreateRemotePin()) {
     this.pin = pin;
+  }
+
+  public onRoomConfigChange(listener: RoomConfigListener): () => void {
+    this.roomConfigListeners.add(listener);
+    return () => {
+      this.roomConfigListeners.delete(listener);
+    };
+  }
+
+  private emitRoomConfig(totalRacers: number): void {
+    const clamped = Math.max(1, Math.min(MAX_REMOTE_SLOTS, Math.round(totalRacers)));
+    for (const cb of this.roomConfigListeners) cb(clamped);
   }
 
   public getStatus(): RemoteHubStatus {
@@ -310,8 +320,13 @@ export class SurfRemoteHub {
             this.emitStatus();
           } else if (msg.type === 'sensor') {
             const pId = typeof msg.playerId === 'number' ? msg.playerId : 1;
-            const slotIdx = Math.max(0, Math.min(3, pId - 1));
+            const slotIdx = Math.max(0, Math.min(MAX_REMOTE_SLOTS - 1, pId - 1));
             this.slots[slotIdx].ingestPacket(msg as unknown as RemoteSensorPacket);
+          } else if (msg.type === 'room_config') {
+            const pId = typeof msg.playerId === 'number' ? msg.playerId : 0;
+            if (pId === 1 && typeof msg.totalRacers === 'number') {
+              this.emitRoomConfig(msg.totalRacers);
+            }
           }
         } catch {
           // Ignore malformed packet
@@ -382,7 +397,7 @@ export class SurfRemoteHub {
           return;
         }
         let assignedSlot = 0;
-        for (let s = 1; s <= 4; s++) {
+        for (let s = 1; s <= MAX_REMOTE_SLOTS; s++) {
           if (!this.peerConns.has(s)) {
             assignedSlot = s;
             break;
@@ -409,6 +424,12 @@ export class SurfRemoteHub {
           const msg = raw as Record<string, unknown>;
           if (msg.type === 'sensor') {
             this.slots[assignedSlot - 1].ingestPacket(msg as unknown as RemoteSensorPacket);
+          } else if (
+            msg.type === 'room_config' &&
+            assignedSlot === 1 &&
+            typeof msg.totalRacers === 'number'
+          ) {
+            this.emitRoomConfig(msg.totalRacers);
           }
         });
 
@@ -477,13 +498,22 @@ export class SurfRemoteHub {
     ch.on('broadcast', { event: 'sensor' }, ({ payload }) => {
       if (!payload || typeof payload !== 'object') return;
       const pkt = payload as RemoteSensorPacket;
-      const pId = typeof pkt.playerId === 'number' ? Math.max(1, Math.min(4, pkt.playerId)) : 1;
+      const pId =
+        typeof pkt.playerId === 'number'
+          ? Math.max(1, Math.min(MAX_REMOTE_SLOTS, pkt.playerId))
+          : 1;
       this.slots[pId - 1].ingestPacket(pkt);
       const isNew = !this.supabaseSlotSeen.has(pId);
       this.supabaseSlotSeen.set(pId, performance.now());
       if (isNew) {
         this.connectedSlots = Array.from(this.supabaseSlotSeen.keys()).sort((a, b) => a - b);
         this.emitStatus();
+      }
+    }).on('broadcast', { event: 'room_config' }, ({ payload }) => {
+      if (!payload || typeof payload !== 'object') return;
+      const msg = payload as Record<string, unknown>;
+      if (msg.playerId === 1 && typeof msg.totalRacers === 'number') {
+        this.emitRoomConfig(msg.totalRacers);
       }
     }).subscribe((status) => {
       if (this.channel !== ch) return;

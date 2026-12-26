@@ -5,10 +5,13 @@ import {
   Compass,
   Lock,
   Maximize2,
+  Minus,
+  Plus,
   RotateCcw,
   RotateCw,
   Settings,
   Unlock,
+  Users,
   Waves,
   Wifi,
   Zap,
@@ -102,6 +105,8 @@ export function PhoneControllerView({ pin, initialMode = 'auto' }: PhoneControll
     typeof window !== 'undefined' ? window.innerHeight > window.innerWidth * 1.05 : false
   );
   const [hostPhase, setHostPhase] = useState<'title' | 'playing' | 'paused' | 'gameover'>('playing');
+  const [totalRacers, setTotalRacers] = useState(1);
+  const [myRank, setMyRank] = useState(1);
   const [telemetry, setTelemetry] = useState<TelemetrySnapshot>({
     rollDeg: 0,
     pitchDeg: 0,
@@ -202,14 +207,17 @@ export function PhoneControllerView({ pin, initialMode = 'auto' }: PhoneControll
       ch.on('broadcast', { event: 'host_event' }, ({ payload }) => {
         if (payload?.type === 'haptic' && Array.isArray(payload.pattern)) {
           navigator.vibrate?.(payload.pattern);
-        } else if (
-          payload?.type === 'phase' &&
-          (payload.phase === 'title' ||
+        } else if (payload?.type === 'phase') {
+          if (
+            payload.phase === 'title' ||
             payload.phase === 'playing' ||
             payload.phase === 'paused' ||
-            payload.phase === 'gameover')
-        ) {
-          setHostPhase(payload.phase);
+            payload.phase === 'gameover'
+          ) {
+            setHostPhase(payload.phase);
+          }
+          if (typeof payload.totalRacers === 'number') setTotalRacers(payload.totalRacers);
+          if (typeof payload.rank === 'number') setMyRank(payload.rank);
         }
       }).subscribe((status) => {
         if (chRef.current !== ch) return;
@@ -245,14 +253,17 @@ export function PhoneControllerView({ pin, initialMode = 'auto' }: PhoneControll
               setPlayerId(msg.playerId);
             } else if (msg.type === 'haptic' && Array.isArray(msg.pattern)) {
               navigator.vibrate?.(msg.pattern as number[]);
-            } else if (
-              msg.type === 'phase' &&
-              (msg.phase === 'title' ||
+            } else if (msg.type === 'phase') {
+              if (
+                msg.phase === 'title' ||
                 msg.phase === 'playing' ||
                 msg.phase === 'paused' ||
-                msg.phase === 'gameover')
-            ) {
-              setHostPhase(msg.phase);
+                msg.phase === 'gameover'
+              ) {
+                setHostPhase(msg.phase);
+              }
+              if (typeof msg.totalRacers === 'number') setTotalRacers(msg.totalRacers);
+              if (typeof msg.rank === 'number') setMyRank(msg.rank);
             }
           });
 
@@ -312,14 +323,17 @@ export function PhoneControllerView({ pin, initialMode = 'auto' }: PhoneControll
               setPlayerId(msg.playerId);
             } else if (msg.type === 'haptic' && Array.isArray(msg.pattern)) {
               navigator.vibrate?.(msg.pattern as number[]);
-            } else if (
-              msg.type === 'phase' &&
-              (msg.phase === 'title' ||
+            } else if (msg.type === 'phase') {
+              if (
+                msg.phase === 'title' ||
                 msg.phase === 'playing' ||
                 msg.phase === 'paused' ||
-                msg.phase === 'gameover')
-            ) {
-              setHostPhase(msg.phase);
+                msg.phase === 'gameover'
+              ) {
+                setHostPhase(msg.phase);
+              }
+              if (typeof msg.totalRacers === 'number') setTotalRacers(msg.totalRacers);
+              if (typeof msg.rank === 'number') setMyRank(msg.rank);
             }
           } catch {
             // ignore
@@ -558,6 +572,20 @@ export function PhoneControllerView({ pin, initialMode = 'auto' }: PhoneControll
       ? '재연결 중'
       : '연결 중';
 
+  const sendTotalRacers = (next: number) => {
+    const clamped = Math.max(1, Math.min(8, Math.round(next)));
+    setTotalRacers(clamped);
+    const pkt = { type: 'room_config', playerId: playerIdRef.current, totalRacers: clamped };
+    if (wsRef.current?.readyState === WebSocket.OPEN) {
+      wsRef.current.send(JSON.stringify(pkt));
+    } else if (peerConnRef.current?.open) {
+      peerConnRef.current.send(pkt);
+    } else if (chRef.current) {
+      void chRef.current.send({ type: 'broadcast', event: 'room_config', payload: pkt });
+    }
+    navigator.vibrate?.(14);
+  };
+
   const airBigLabel =
     hostPhase === 'gameover'
       ? '재시작'
@@ -595,6 +623,45 @@ export function PhoneControllerView({ pin, initialMode = 'auto' }: PhoneControll
             <Wifi size={13} />
             {connLabel}
           </span>
+
+          {/* Player count +/- (editable by P1 host; read-only on P2–P8) */}
+          {playerId === 1 ? (
+            <div className="phone-racer-stepper" id="phone-racer-stepper" aria-label="플레이어 수 설정">
+              <Users size={12} />
+              <button
+                id="btn-phone-racer-minus"
+                className="phone-step-btn"
+                disabled={totalRacers <= 1}
+                onClick={() => sendTotalRacers(totalRacers - 1)}
+                aria-label="플레이어 수 감소"
+              >
+                <Minus size={12} />
+              </button>
+              <span id="phone-total-racers" className="phone-step-val">
+                {totalRacers}명
+              </span>
+              <button
+                id="btn-phone-racer-plus"
+                className="phone-step-btn"
+                disabled={totalRacers >= 8}
+                onClick={() => sendTotalRacers(totalRacers + 1)}
+                aria-label="플레이어 수 증가"
+              >
+                <Plus size={12} />
+              </button>
+            </div>
+          ) : (
+            <span className="phone-rank-chip">
+              <Users size={11} /> {totalRacers}명
+            </span>
+          )}
+
+          {totalRacers >= 2 && (
+            <span className="phone-rank-chip rank" id="phone-rank-chip">
+              {myRank}위/{totalRacers}
+            </span>
+          )}
+
           <span className="phone-tx-count">
             PIN {pin} · TX {telemetry.txCount}
           </span>

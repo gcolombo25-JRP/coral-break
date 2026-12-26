@@ -342,3 +342,70 @@ export function createSurfer(initialSkinId: BoardSkinId = 'coral'): SurferVisual
 
   return { root, tiltGroup, boardGroup, characterGroup, setSkin, updatePose, dispose };
 }
+
+export interface RacerBadgeSprite {
+  sprite: THREE.Sprite;
+  setLabel: (label: string, bgHex: string) => void;
+  dispose: () => void;
+}
+
+/**
+ * Lightweight overhead name/rank badge sprite rendered via a single 192x56 CanvasTexture.
+ * Updated only when a racer's label or role (human vs AI tier) changes.
+ */
+export function createRacerBadgeSprite(initialLabel: string, initialBgHex: string): RacerBadgeSprite {
+  const canvas = document.createElement('canvas');
+  canvas.width = 192;
+  canvas.height = 56;
+  const ctx = canvas.getContext('2d')!;
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.minFilter = THREE.LinearFilter;
+
+  const mat = new THREE.SpriteMaterial({
+    map: tex,
+    transparent: true,
+    depthTest: false,
+    depthWrite: false,
+  });
+  const sprite = new THREE.Sprite(mat);
+  sprite.scale.set(2.1, 0.61, 1);
+  sprite.renderOrder = 25;
+
+  let currentKey = '';
+  function setLabel(label: string, bgHex: string): void {
+    const key = `${label}|${bgHex}`;
+    if (key === currentKey) return;
+    currentKey = key;
+
+    ctx.clearRect(0, 0, canvas.width, canvas.height);
+    // Pill background
+    ctx.fillStyle = bgHex;
+    ctx.beginPath();
+    ctx.roundRect(10, 8, 172, 40, 20);
+    ctx.fill();
+
+    // Crisp white border
+    ctx.strokeStyle = 'rgba(255,255,255,0.92)';
+    ctx.lineWidth = 3;
+    ctx.stroke();
+
+    // Bold legible text
+    ctx.font = '800 22px "Plus Jakarta Sans", "Noto Sans KR", sans-serif';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillStyle = '#ffffff';
+    ctx.fillText(label, 96, 29);
+
+    tex.needsUpdate = true;
+  }
+
+  setLabel(initialLabel, initialBgHex);
+
+  function dispose(): void {
+    mat.dispose();
+    tex.dispose();
+  }
+
+  return { sprite, setLabel, dispose };
+}

@@ -44,6 +44,14 @@ export interface RemoteHostEvent {
   playerId?: number;
   pattern?: number[];
   phase?: 'title' | 'playing' | 'paused' | 'gameover';
+  totalRacers?: number;
+  rank?: number;
+}
+
+export interface RemoteRoomConfigPacket {
+  type: 'room_config';
+  playerId?: number;
+  totalRacers: number;
 }
 
 export interface ControllerCalibration {

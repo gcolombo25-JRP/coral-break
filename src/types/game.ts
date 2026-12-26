@@ -20,6 +20,22 @@ export interface TrickToast {
   points: number;
 }
 
+export type AiSkill = 'pro' | 'mid' | 'low';
+
+export interface RacerSummary {
+  id: number;
+  label: string;
+  isHuman: boolean;
+  isLocal: boolean;
+  aiSkill?: AiSkill;
+  score: number;
+  distance: number;
+  lives: number;
+  retired: boolean;
+  rank: number;
+  color: string;
+}
+
 export interface GameHudState {
   phase: GamePhase;
   score: number;
@@ -51,4 +67,7 @@ export interface GameHudState {
   inWhitewater: boolean;
   waveCatchPressure: number; // 0..1 big wave overtaking a slow/stalled surfer
   waveFadeAmount: number;    // 0..1 gentle wave subsiding beneath a slow surfer
+  totalRacers: number;
+  myRank: number;
+  standings: RacerSummary[];
 }

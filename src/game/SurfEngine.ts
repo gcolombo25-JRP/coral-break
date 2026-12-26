@@ -45,6 +45,7 @@ import {
 } from './waveMath';
 import type { RemoteSlotInputProvider } from '../input/RemoteHub';
 import type { VirtualPhoneInputProvider } from '../input/VirtualPhoneInputProvider';
+import { createRacerPool, type RacerPool } from './racerPool';
 
 type HudListener = (state: GameHudState) => void;
 
@@ -59,10 +60,13 @@ export class SurfEngine {
   private waveVisuals: WaveVisuals;
   private environment: EnvironmentVisuals;
   private surfer: SurferVisuals;
+  private racerPool: RacerPool;
   private particles: ParticleSystem;
   private wakeTrail: WakeTrailVisuals;
   private objectFactory: ObjectFactory;
   private audio: SurfAudioEngine;
+  private remoteSlots: RemoteSlotInputProvider[] = [];
+  private totalRacers = 1;
 
   private hemiLight: THREE.HemisphereLight;
   private sunLight: THREE.DirectionalLight;
@@ -281,6 +285,8 @@ export class SurfEngine {
     this.surfer = createSurfer(this.boardSkin);
     this.scene.add(this.surfer.root);
 
+    this.racerPool = createRacerPool(this.scene);
+
     this.particles = createParticleSystem();
     this.scene.add(this.particles.points);
 
@@ -394,6 +400,7 @@ export class SurfEngine {
       this.spawnEntity('shell', 0.36 + Math.sin(i * 0.7) * 0.08, -22 - i * 8, 0.7);
     }
 
+    this.racerPool.reset(this.totalRacers);
     this.emitHud();
   }
 
@@ -436,6 +443,7 @@ export class SurfEngine {
     this.cameraRoll = 0;
     this.fovKick = 0;
     this.trickToast = null;
+    this.racerPool.reset(this.totalRacers);
     this.emitHud();
   }
 
@@ -470,6 +478,18 @@ export class SurfEngine {
 
   public attachRemoteProvider(provider: RemoteSlotInputProvider | null): void {
     this.remoteProvider = provider;
+  }
+
+  public attachRemoteSlots(slots: RemoteSlotInputProvider[]): void {
+    this.remoteSlots = slots;
+  }
+
+  public setTotalRacers(count: number): void {
+    const next = Math.max(1, Math.min(8, Math.round(count)));
+    if (next === this.totalRacers) return;
+    this.totalRacers = next;
+    this.racerPool.reset(next);
+    this.emitHud();
   }
 
   public attachVirtualProvider(provider: VirtualPhoneInputProvider | null): void {
@@ -1305,6 +1325,32 @@ export class SurfEngine {
       invulnBlink: this.invulnTimer > 0,
     });
 
+    this.racerPool.p1Badge.sprite.position.set(
+      this._wavePos.x,
+      avgY + this.airOffset + 2.55,
+      this._wavePos.z
+    );
+
+    // Update P2–P8 remote/AI racers on the shared wave surface
+    this.racerPool.update({
+      dt,
+      time: this.elapsedTime,
+      isPlaying,
+      isTitle,
+      totalRacers: this.totalRacers,
+      waveSet: this.waveSet,
+      swellBoost: this.swellBoost,
+      p1U: this.surferU,
+      p1Distance: this.runDistance,
+      p1Speed: this.speed,
+      p1Score: this.score,
+      p1Lives: this.lives,
+      p1Retired: this.phase === 'gameover',
+      entities: this.entities,
+      waveParams,
+      remoteSlots: this.remoteSlots,
+    });
+
     // 6. Ambient spray, crashing lip spray curtain, chasing whitewater & overtake surf particles
     this.sprayTimer += dt;
     if (!this.airborne && this.sprayTimer >= 0.045) {
@@ -1722,6 +1768,15 @@ export class SurfEngine {
       targetFov = 66;
     }
 
+    // Pull camera slightly wider during multi-racer competitions so rivals remain readable
+    if (this.totalRacers >= 2 && this.phase === 'playing' && !this.inBarrel) {
+      const crowdScale = Math.min(1, (this.totalRacers - 1) / 6);
+      offsetX -= 1.2 + crowdScale * 1.4;
+      offsetY += 0.9 + crowdScale * 0.9;
+      offsetZ += 2.2 + crowdScale * 2.4;
+      targetFov += 2.5 + crowdScale * 2.5;
+    }
+
     // Subtle FoV kick from speed, wave surge, Big Swell & lip jumps
     const speedFovBoost = THREE.MathUtils.clamp((this.speed - 22) * 0.28, 0, 5.5);
     targetFov += speedFovBoost + surgeFactor * 2.0 + this.swellBoost * 2.4 + this.fovKick;
@@ -1793,6 +1848,9 @@ export class SurfEngine {
       inWhitewater: this.inWhitewater,
       waveCatchPressure: this.waveCatchPressure,
       waveFadeAmount: this.waveFadeAmount,
+      totalRacers: this.totalRacers,
+      myRank: this.racerPool.getMyRank(),
+      standings: this.racerPool.standings.map((s) => ({ ...s })),
     });
   }
 
@@ -1808,6 +1866,7 @@ export class SurfEngine {
     this.wakeTrail.dispose();
     this.environment.dispose();
     this.surfer.dispose();
+    this.racerPool.dispose();
     this.particles.dispose();
     this.objectFactory.dispose();
     this.audio.dispose();

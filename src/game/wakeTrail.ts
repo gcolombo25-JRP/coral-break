@@ -10,6 +10,7 @@ export interface WakeTrailVisuals {
     speed: number;
     dt: number;
     waveParams: WaveEvalParams;
+    baseZ?: number;
   }) => void;
   reset: () => void;
   dispose: () => void;
@@ -124,6 +125,7 @@ export function createWakeTrail(): WakeTrailVisuals {
     speed,
     dt,
     waveParams,
+    baseZ = 0,
   }: {
     u: number;
     airborne: boolean;
@@ -131,6 +133,7 @@ export function createWakeTrail(): WakeTrailVisuals {
     speed: number;
     dt: number;
     waveParams: WaveEvalParams;
+    baseZ?: number;
   }) {
     // Advance existing trail points backward with the moving water
     const dz = speed * dt;
@@ -149,14 +152,14 @@ export function createWakeTrail(): WakeTrailVisuals {
       pushTimer = 0;
       const recycled = samples.pop()!;
       recycled.u = u;
-      recycled.z = 0.75;
+      recycled.z = baseZ + 0.75;
       recycled.width = 0.36 + Math.abs(lean) * 0.42;
       recycled.alpha = airborne ? 0 : 0.95;
       samples.unshift(recycled);
     } else if (!airborne) {
       const head = samples[0];
       head.u = u;
-      head.z = 0.75;
+      head.z = baseZ + 0.75;
       head.alpha = 0.95;
     }
 

@@ -89,6 +89,9 @@ const INITIAL_HUD: GameHudState = {
   inWhitewater: false,
   waveCatchPressure: 0,
   waveFadeAmount: 0,
+  totalRacers: 1,
+  myRank: 1,
+  standings: [],
 };
 
 const SECTION_LABELS: Record<GameHudState['waveSection'], string> = {
@@ -113,7 +116,9 @@ export function App() {
   const [playerName, setPlayerName] = useState<string>('Surfer');
   const [leaderboard, setLeaderboard] = useState<ScoreRecord[]>([]);
   const [scoreStatus, setScoreStatus] = useState<'idle' | 'saving' | 'saved' | 'error'>('idle');
-  const [showRemoteModal, setShowRemoteModal] = useState(false);
+  // Auto-open non-blocking QR side dock on desktop start; keep closed by default on mobile
+  const [showRemoteModal, setShowRemoteModal] = useState(() => !isTouchMobile());
+  const [totalRacers, setTotalRacers] = useState(1);
   const [showVirtualPhone, setShowVirtualPhone] = useState(true);
   const [dismissPortraitHint, setDismissPortraitHint] = useState(false);
   const [isMobilePortrait, setIsMobilePortrait] = useState(() =>
@@ -155,8 +160,13 @@ export function App() {
     const hub = new SurfRemoteHub();
     remoteHubRef.current = hub;
     const unsubscribe = hub.onStatusChange(setRemoteStatus);
+    const unsubRoom = hub.onRoomConfigChange((nextCount) => {
+      setTotalRacers(nextCount);
+      engine.setTotalRacers(nextCount);
+    });
     hub.start('auto');
     engine.attachRemoteProvider(hub.slots[0]);
+    engine.attachRemoteSlots(hub.slots);
     engine.attachVirtualProvider(virtualProvider);
     engine.setOnRemoteStart(() => {
       setScoreStatus('idle');
@@ -165,8 +175,10 @@ export function App() {
 
     return () => {
       unsubscribe();
+      unsubRoom();
       engine.setOnRemoteStart(null);
       engine.attachRemoteProvider(null);
+      engine.attachRemoteSlots([]);
       engine.attachVirtualProvider(null);
       hub.dispose();
       remoteHubRef.current = null;
@@ -175,12 +187,35 @@ export function App() {
     };
   }, [virtualProvider]);
 
-  // Keep connected phone controllers in sync with game phase (AIR -> 재시작 / 시작 / 계속)
+  // Keep connected phone controllers in sync with phase, totalRacers, and their live rank
   useEffect(() => {
-    if (remoteStatus.count > 0) {
-      remoteHubRef.current?.sendHostEvent({ type: 'phase', phase: hud.phase });
+    if (remoteStatus.count <= 0) return;
+    const hub = remoteHubRef.current;
+    if (!hub) return;
+    for (const slotId of remoteStatus.slots) {
+      const entry = hud.standings.find((s) => s.id === slotId);
+      hub.sendHostEvent({
+        type: 'phase',
+        playerId: slotId,
+        phase: hud.phase,
+        totalRacers,
+        rank: entry?.rank,
+      });
     }
-  }, [hud.phase, remoteStatus.count]);
+  }, [hud.phase, hud.myRank, hud.standings, remoteStatus.count, remoteStatus.slots, totalRacers]);
+
+  const handleChangeTotalRacers = (next: number) => {
+    const clamped = Math.max(1, Math.min(8, Math.round(next)));
+    setTotalRacers(clamped);
+    engineRef.current?.setTotalRacers(clamped);
+    if (remoteStatus.count > 0) {
+      remoteHubRef.current?.sendHostEvent({
+        type: 'phase',
+        phase: hud.phase,
+        totalRacers: clamped,
+      });
+    }
+  };
 
   useEffect(() => {
     if (hud.phase === 'gameover' && isSupabaseConfigured) {
@@ -507,14 +542,48 @@ export function App() {
         </section>
       )}
 
-      {/* Remote Pairing QR Modal */}
+      {/* Remote Pairing QR Side Dock (non-blocking, auto-opened on desktop) */}
       {showRemoteModal && (
         <RemotePairingModal
           status={remoteStatus}
+          totalRacers={totalRacers}
+          inGame={hud.phase === 'playing'}
+          onChangeTotalRacers={handleChangeTotalRacers}
           onClose={() => setShowRemoteModal(false)}
           onRegeneratePin={handleRegeneratePin}
           onSelectMode={handleSelectRemoteMode}
         />
+      )}
+
+      {/* Live Multi-Racer Standings Strip (only visible during 2–8 player races) */}
+      {hud.phase === 'playing' && totalRacers >= 2 && hud.standings.length > 0 && (
+        <aside
+          className={`live-standings-card ${showRemoteModal ? 'below-dock' : ''}`}
+          id="live-standings"
+          aria-label="실시간 순위"
+        >
+          <div className="standings-head">
+            <span>순위</span>
+            <strong>
+              {hud.myRank}위 / {totalRacers}
+            </strong>
+          </div>
+          <ol className="standings-list">
+            {hud.standings.map((r) => (
+              <li
+                key={r.id}
+                className={`standings-row ${r.isLocal ? 'me' : ''} ${r.retired ? 'retired' : ''}`}
+              >
+                <span className="s-rank">{r.rank}</span>
+                <span className="s-dot" style={{ background: r.color }} />
+                <span className="s-name">{r.label}</span>
+                <span className="s-score">
+                  {r.retired ? 'OUT' : r.score.toLocaleString()}
+                </span>
+              </li>
+            ))}
+          </ol>
+        </aside>
       )}
 
       {/* Pause Modal */}
@@ -542,8 +611,14 @@ export function App() {
       {/* Game Over Summary Card */}
       {hud.phase === 'gameover' && (
         <section className="overlay-screen" id="gameover-screen">
-          <div className="modal-card">
-            <h2 className="modal-title">{hud.isNewBest ? '🎉 신기록 달성!' : '라이딩 종료'}</h2>
+          <div className="modal-card gameover-card">
+            <h2 className="modal-title">
+              {totalRacers >= 2
+                ? `최종 ${hud.myRank}위 / ${totalRacers}명`
+                : hud.isNewBest
+                ? '🎉 신기록 달성!'
+                : '라이딩 종료'}
+            </h2>
             <p className="modal-sub">
               {hud.isNewBest
                 ? '눈부신 배럴 라이딩이었어요!'
@@ -568,6 +643,31 @@ export function App() {
                 <div className="val">{hud.barrelCount}회</div>
               </div>
             </div>
+
+            {totalRacers >= 2 && hud.standings.length > 0 && (
+              <div className="gameover-standings" id="gameover-standings">
+                <div className="metric-label" style={{ marginBottom: 6 }}>
+                  최종 순위표
+                </div>
+                <ol className="lb-list" style={{ marginTop: 0 }}>
+                  {hud.standings.map((r) => (
+                    <li
+                      key={r.id}
+                      className={`lb-row ${r.isLocal ? 'me' : ''} ${r.retired ? 'retired' : ''}`}
+                    >
+                      <span className="lb-rank">{r.rank}</span>
+                      <span className="s-dot" style={{ background: r.color }} />
+                      <span className="lb-name">
+                        {r.label}
+                        {r.retired && !r.isLocal ? ' (리타이어)' : ''}
+                      </span>
+                      <span className="lb-dist">{r.distance}m</span>
+                      <span className="lb-score">{r.score.toLocaleString()}</span>
+                    </li>
+                  ))}
+                </ol>
+              </div>
+            )}
 
             {isSupabaseConfigured && (
               <div className="leaderboard-panel">

@@ -7,7 +7,7 @@ import react from '@vitejs/plugin-react';
 import { defineConfig, type Plugin } from 'vite';
 
 const WS_MAGIC = '258EAFA5-E914-47DA-95CA-C5AB0DC85B11';
-const MAX_SLOTS = 4;
+const MAX_SLOTS = 8;
 
 interface RemoteRoom {
   host: Duplex | null;
@@ -227,7 +227,7 @@ function attachWifiRemoteRelay(
         }
       }
       if (assignedPlayerId === 0) {
-        safeSend(socket, JSON.stringify({ type: 'error', message: 'Room full (P1-P4)' }));
+        safeSend(socket, JSON.stringify({ type: 'error', message: 'Room full (P1-P8)' }));
         socket.end();
         return;
       }
