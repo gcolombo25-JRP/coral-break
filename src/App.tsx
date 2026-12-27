@@ -115,6 +115,15 @@ const CAMERA_LABELS: Record<GameHudState['cameraMode'], string> = {
   classic: '클래식',
 };
 
+const PRACTICE_CONTROLS = [
+  { action: '좌 · 우 카빙', key: '← / → (A · D)', gyro: '좌·우 기울이기 (Roll)' },
+  { action: '급변침 스냅', key: 'Shift+←/→ · 더블탭', gyro: '좌↔우 빠른 반전 기울기' },
+  { action: '가속 · 펌핑', key: '↑ (W)', gyro: '앞 숙이기 · 수평 흔들기' },
+  { action: '감속 · 웅크리기', key: '↓ (S)', gyro: '몸 쪽 당기기 · 배럴 홀드' },
+  { action: '점프 · 공중 트릭', key: 'Space · ←→스핀 ↑↓플립', gyro: 'AIR 탭 (급기울기 스핀)' },
+  { action: '카메라 · 소리 · 영점', key: 'C · M (Esc 나가기)', gyro: '상단 버튼 · 영점 보정' },
+] as const;
+
 export function App() {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const engineRef = useRef<SurfEngine | null>(null);
@@ -128,6 +137,7 @@ export function App() {
   const [totalRacers, setTotalRacers] = useState(1);
   const [calTargetSlot, setCalTargetSlot] = useState(1);
   const [showVirtualPhone, setShowVirtualPhone] = useState(true);
+  const [showPracticeGuide, setShowPracticeGuide] = useState(true);
   const [dismissPortraitHint, setDismissPortraitHint] = useState(false);
   const [isMobile, setIsMobile] = useState(() => isTouchMobile());
   const [isMobilePortrait, setIsMobilePortrait] = useState(() =>
@@ -647,10 +657,19 @@ export function App() {
             <div className="hud-cluster">
               <div className="glass-pill set-badge practice-badge" id="practice-mode-pill">
                 <Compass size={15} color="#08b3a8" />
-                <span>연습장 모드</span>
+                <span>연습장</span>
                 <span className="dot-sep" />
-                <span>장애물 OFF · 급변침(Shift/반전)</span>
+                <span>장애물 OFF</span>
               </div>
+              {!showPracticeGuide && (
+                <button
+                  id="btn-practice-guide-open"
+                  className="glass-pill practice-guide-open-btn"
+                  onClick={() => setShowPracticeGuide(true)}
+                >
+                  조작방법 보기
+                </button>
+              )}
             </div>
 
             <div className="hud-top-right-col">
@@ -695,7 +714,46 @@ export function App() {
             </div>
           </div>
 
-          <div className="hud-center-float">
+          {showPracticeGuide && (
+            <section
+              className="practice-controls-guide"
+              id="practice-controls-guide"
+              aria-label="연습장 조작방법 (키보드 및 자이로스코프)"
+            >
+              <div className="pcg-head">
+                <div className="pcg-title">
+                  <span className="pcg-badge kb">키보드</span>
+                  <span className="pcg-title-sep">+</span>
+                  <span className="pcg-badge gyro">자이로스코프</span>
+                  <strong>조작방법</strong>
+                </div>
+                <button
+                  id="btn-practice-guide-close"
+                  className="pcg-toggle-btn"
+                  onClick={() => setShowPracticeGuide(false)}
+                >
+                  숨기기
+                </button>
+              </div>
+              <div className="pcg-grid">
+                {PRACTICE_CONTROLS.map((item) => (
+                  <div className="pcg-item" key={item.action}>
+                    <div className="pcg-action">{item.action}</div>
+                    <div className="pcg-row">
+                      <span className="pcg-tag kb">키</span>
+                      <span className="pcg-val">{item.key}</span>
+                    </div>
+                    <div className="pcg-row">
+                      <span className="pcg-tag gyro">폰</span>
+                      <span className="pcg-val">{item.gyro}</span>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </section>
+          )}
+
+          <div className="hud-center-float practice-toast-zone">
             {hud.trickToast && (
               <div className="trick-toast" key={hud.trickToast.id}>
                 <Sparkles size={16} color="#ff8c42" />
