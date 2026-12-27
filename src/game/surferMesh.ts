@@ -10,16 +10,26 @@ export interface SurferVisuals {
   setSkin: (skinId: BoardSkinId) => void;
   updatePose: (opts: {
     time: number;
-    lean: number;       // -1..1 carving bank
-    crouch: number;     // 0..1 tuck / pump crouch (high in barrel)
+    lean: number; // -1..1 carving bank
+    crouch: number; // 0..1 tuck / pump crouch (high in barrel)
     airborne: boolean;
-    spinAngle: number;  // aerial 360 spin
-    flipAngle: number;  // aerial grab/flip
+    spinAngle: number; // aerial 360 spin
+    flipAngle: number; // aerial grab/flip
     inBarrel: boolean;
     invulnBlink: boolean;
   }) => void;
   dispose: () => void;
 }
+
+export interface CreateSurferOptions {
+  detail?: 'high' | 'lod';
+}
+
+const LEASH_SEGMENTS = 10;
+const LEASH_RADIAL = 6;
+const LIMB_BASE_LEN = 0.4;
+
+// ---------- Procedural PBR Textures (Zero External Assets) ----------
 
 function createBoardTexture(skin: BoardSkin): THREE.CanvasTexture {
   const canvas = document.createElement('canvas');
@@ -27,39 +37,63 @@ function createBoardTexture(skin: BoardSkin): THREE.CanvasTexture {
   canvas.height = 512;
   const ctx = canvas.getContext('2d')!;
 
-  // Deck base
   ctx.fillStyle = skin.deckSecondary;
   ctx.fillRect(0, 0, 256, 512);
 
-  // Bold illustrated diagonal nose dip
+  // Diagonal nose dip
   ctx.fillStyle = skin.deckPrimary;
   ctx.beginPath();
   ctx.moveTo(0, 0);
   ctx.lineTo(256, 0);
-  ctx.lineTo(256, 210);
-  ctx.lineTo(0, 270);
+  ctx.lineTo(256, 200);
+  ctx.lineTo(0, 255);
   ctx.closePath();
   ctx.fill();
 
   // Accent stripe
   ctx.fillStyle = skin.stripeColor;
   ctx.beginPath();
-  ctx.moveTo(0, 255);
-  ctx.lineTo(256, 195);
-  ctx.lineTo(256, 232);
-  ctx.lineTo(0, 292);
+  ctx.moveTo(0, 244);
+  ctx.lineTo(256, 189);
+  ctx.lineTo(256, 224);
+  ctx.lineTo(0, 279);
   ctx.closePath();
   ctx.fill();
 
-  // Center stringer line
-  ctx.fillStyle = 'rgba(11, 58, 72, 0.22)';
-  ctx.fillRect(124, 0, 8, 512);
+  // Warm wooden center stringer
+  ctx.fillStyle = 'rgba(72, 46, 26, 0.72)';
+  ctx.fillRect(125, 0, 6, 512);
 
-  // Tail grip pad
-  ctx.fillStyle = 'rgba(11, 58, 72, 0.85)';
+  // Subtle waxed texture patches across middle standing zone
+  ctx.fillStyle = 'rgba(255, 255, 255, 0.24)';
+  for (let i = 0; i < 160; i++) {
+    const sx = 38 + ((i * 73) % 180);
+    const sy = 160 + ((i * 137) % 210);
+    const r = 1.5 + (i % 3) * 0.9;
+    ctx.beginPath();
+    ctx.arc(sx, sy, r, 0, Math.PI * 2);
+    ctx.fill();
+  }
+
+  // Tail traction pad with diamond tread grid
+  ctx.fillStyle = '#102833';
   ctx.beginPath();
-  ctx.roundRect(74, 378, 108, 96, 18);
+  ctx.roundRect(66, 382, 124, 108, 16);
   ctx.fill();
+
+  ctx.strokeStyle = 'rgba(255, 255, 255, 0.14)';
+  ctx.lineWidth = 1;
+  for (let y = 390; y < 486; y += 8) {
+    for (let x = 74; x < 184; x += 8) {
+      ctx.beginPath();
+      ctx.moveTo(x, y - 3);
+      ctx.lineTo(x + 3, y);
+      ctx.lineTo(x, y + 3);
+      ctx.lineTo(x - 3, y);
+      ctx.closePath();
+      ctx.stroke();
+    }
+  }
 
   const tex = new THREE.CanvasTexture(canvas);
   tex.colorSpace = THREE.SRGBColorSpace;
@@ -67,7 +101,327 @@ function createBoardTexture(skin: BoardSkin): THREE.CanvasTexture {
   return tex;
 }
 
-export function createSurfer(initialSkinId: BoardSkinId = 'coral'): SurferVisuals {
+function createBoardRoughnessTexture(): THREE.CanvasTexture {
+  const canvas = document.createElement('canvas');
+  canvas.width = 128;
+  canvas.height = 256;
+  const ctx = canvas.getContext('2d')!;
+
+  // Glossy clearcoated resin nose/rail baseline (low roughness ~0.12)
+  ctx.fillStyle = 'rgb(32, 32, 32)';
+  ctx.fillRect(0, 0, 128, 256);
+
+  // Matte wax bumps across mid deck
+  for (let i = 0; i < 220; i++) {
+    const sx = 18 + ((i * 53) % 92);
+    const sy = 76 + ((i * 97) % 108);
+    ctx.fillStyle = i % 2 === 0 ? 'rgb(168, 168, 168)' : 'rgb(140, 140, 140)';
+    ctx.beginPath();
+    ctx.arc(sx, sy, 1.8 + (i % 3) * 0.7, 0, Math.PI * 2);
+    ctx.fill();
+  }
+
+  // High-roughness traction pad (rubber grip)
+  ctx.fillStyle = 'rgb(220, 220, 220)';
+  ctx.beginPath();
+  ctx.roundRect(33, 191, 62, 54, 8);
+  ctx.fill();
+
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.needsUpdate = true;
+  return tex;
+}
+
+function createNeopreneBumpTexture(): THREE.CanvasTexture {
+  const canvas = document.createElement('canvas');
+  canvas.width = 64;
+  canvas.height = 64;
+  const ctx = canvas.getContext('2d')!;
+  ctx.fillStyle = '#808080';
+  ctx.fillRect(0, 0, 64, 64);
+
+  for (let y = 0; y < 64; y += 2) {
+    for (let x = 0; x < 64; x += 2) {
+      const v = ((x + y) & 2) === 0 ? 152 : 104;
+      ctx.fillStyle = `rgb(${v},${v},${v})`;
+      ctx.fillRect(x, y, 2, 2);
+    }
+  }
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.wrapS = THREE.RepeatWrapping;
+  tex.wrapT = THREE.RepeatWrapping;
+  tex.repeat.set(6, 6);
+  tex.needsUpdate = true;
+  return tex;
+}
+
+function createSoftShadowTexture(): THREE.CanvasTexture {
+  const canvas = document.createElement('canvas');
+  canvas.width = 128;
+  canvas.height = 128;
+  const ctx = canvas.getContext('2d')!;
+  const grad = ctx.createRadialGradient(64, 64, 12, 64, 64, 60);
+  grad.addColorStop(0, 'rgba(3, 38, 50, 0.56)');
+  grad.addColorStop(0.55, 'rgba(3, 46, 58, 0.28)');
+  grad.addColorStop(1, 'rgba(3, 52, 64, 0.0)');
+  ctx.fillStyle = grad;
+  ctx.fillRect(0, 0, 128, 128);
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.needsUpdate = true;
+  return tex;
+}
+
+function createSprayFanTexture(): THREE.CanvasTexture {
+  const canvas = document.createElement('canvas');
+  canvas.width = 128;
+  canvas.height = 128;
+  const ctx = canvas.getContext('2d')!;
+  ctx.clearRect(0, 0, 128, 128);
+
+  const grad = ctx.createLinearGradient(0, 128, 0, 0);
+  grad.addColorStop(0, 'rgba(255, 255, 255, 0.85)');
+  grad.addColorStop(0.55, 'rgba(218, 252, 255, 0.52)');
+  grad.addColorStop(1, 'rgba(200, 248, 255, 0.0)');
+  ctx.fillStyle = grad;
+
+  for (let i = 0; i < 18; i++) {
+    const x = 8 + i * 6.5;
+    const h = 48 + ((i * 29) % 66);
+    const w = 4 + (i % 3) * 2.5;
+    ctx.beginPath();
+    ctx.ellipse(x, 124 - h * 0.45, w, h * 0.5, (x - 64) * 0.004, 0, Math.PI * 2);
+    ctx.fill();
+  }
+
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.needsUpdate = true;
+  return tex;
+}
+
+// ---------- Exact Rocker Surfboard Surface Math ----------
+
+function boardHalfWidth(v: number): number {
+  if (v < 0.02) return 0.03 + v * 2.5;
+  const w = Math.sin(Math.pow(v, 0.72) * Math.PI * 0.94);
+  const tailTaper = v > 0.76 ? 1.0 - (v - 0.76) * 1.45 : 1.0;
+  return Math.max(0.04, 0.5 * w * Math.max(0.42, tailTaper));
+}
+
+function boardRockerY(v: number): number {
+  const noseLift = Math.pow(Math.max(0, (0.42 - v) / 0.42), 2.2) * 0.24;
+  const tailLift = Math.pow(Math.max(0, (v - 0.65) / 0.35), 2.0) * 0.11;
+  return noseLift + tailLift;
+}
+
+function boardDeckY(x: number, z: number): number {
+  const v = THREE.MathUtils.clamp((z + 1.52) / 2.88, 0, 1);
+  const hw = boardHalfWidth(v);
+  const ct = THREE.MathUtils.clamp(x / hw, -0.96, 0.96);
+  const st = Math.sqrt(Math.max(0, 1 - ct * ct));
+  const thick = 0.042 + 0.055 * Math.sin(v * Math.PI);
+  const topDome = Math.pow(st, 0.72) * thick * 0.85;
+  return boardRockerY(v) + 0.06 + topDome;
+}
+
+// ---------- Procedural Anatomical Geometries ----------
+
+function buildRockerBoardGeometry(lenSegs: number, ringSegs: number): THREE.BufferGeometry {
+  const verts = (lenSegs + 1) * (ringSegs + 1);
+  const positions = new Float32Array(verts * 3);
+  const uvs = new Float32Array(verts * 2);
+  const indices: number[] = [];
+
+  let vi = 0;
+  let ui = 0;
+  for (let i = 0; i <= lenSegs; i++) {
+    const v = i / lenSegs;
+    const z = -1.52 + v * 2.88; // Nose = -Z, Tail = +Z
+    const hw = boardHalfWidth(v);
+    const thick = 0.042 + 0.055 * Math.sin(v * Math.PI);
+    const rk = boardRockerY(v);
+    for (let j = 0; j <= ringSegs; j++) {
+      const t = (j / ringSegs) * Math.PI * 2;
+      const ct = Math.cos(t);
+      const st = Math.sin(t);
+      const x = ct * hw;
+      let y = st >= 0 ? Math.pow(st, 0.72) * thick * 0.85 : -Math.pow(-st, 0.85) * thick * 0.68;
+      if (st < -0.25) y += 0.012 * (1 - ct * ct); // subtle bottom concave
+      y += rk + 0.06;
+
+      positions[vi++] = x;
+      positions[vi++] = y;
+      positions[vi++] = z;
+      uvs[ui++] = THREE.MathUtils.clamp(x / 1.04 + 0.5, 0, 1);
+      // Canvas Y=0 is top (nose), UV v=1 is top in Three.js -> flip V
+      uvs[ui++] = 1 - v;
+    }
+  }
+
+  const stride = ringSegs + 1;
+  for (let i = 0; i < lenSegs; i++) {
+    for (let j = 0; j < ringSegs; j++) {
+      const a = i * stride + j;
+      const b = a + stride;
+      indices.push(a, b, a + 1, a + 1, b, b + 1);
+    }
+  }
+
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+  geo.setAttribute('uv', new THREE.BufferAttribute(uvs, 2));
+  geo.setIndex(indices);
+  geo.computeVertexNormals();
+  return geo;
+}
+
+function buildCurvedFinGeometry(): THREE.BufferGeometry {
+  const rows = 8;
+  const cols = 10;
+  const positions: number[] = [];
+  const uvs: number[] = [];
+  const indices: number[] = [];
+
+  for (let side = -1; side <= 1; side += 2) {
+    const baseOff = positions.length / 3;
+    for (let r = 0; r <= rows; r++) {
+      const v = r / rows;
+      const y = -v * 0.25;
+      const lead = v * 0.15 + v * v * 0.09;
+      const chord = 0.24 * (1 - v * 0.65);
+      for (let c = 0; c <= cols; c++) {
+        const u = c / cols;
+        const z = lead + u * chord - 0.12;
+        const foil = Math.sin(u * Math.PI) * 0.022 * (1 - v * 0.6);
+        positions.push(side * foil, y, z);
+        uvs.push(u, v);
+      }
+    }
+    const stride = cols + 1;
+    for (let r = 0; r < rows; r++) {
+      for (let c = 0; c < cols; c++) {
+        const a = baseOff + r * stride + c;
+        const b = a + stride;
+        if (side > 0) indices.push(a, a + 1, b, a + 1, b + 1, b);
+        else indices.push(a, b, a + 1, a + 1, b, b + 1);
+      }
+    }
+  }
+
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+  geo.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
+  geo.setIndex(indices);
+  geo.computeVertexNormals();
+  return geo;
+}
+
+function buildLathe(profile: Array<[number, number]>, segs: number): THREE.LatheGeometry {
+  const pts = profile.map(([r, y]) => new THREE.Vector2(Math.max(0.001, r), y));
+  return new THREE.LatheGeometry(pts, segs);
+}
+
+/** Sculpted anatomical foot: sole sits strictly at y=0, toes face -Z, ankle socket at (0, 0.072, 0.032). */
+function buildFootGeometry(): THREE.BufferGeometry {
+  const slices: Array<[number, number, number, number]> = [
+    [0.085, 0.002, 0.025, 0.012],
+    [0.07, 0.032, 0.066, 0.004],
+    [0.035, 0.038, 0.078, 0.0],
+    [-0.015, 0.034, 0.06, 0.008],
+    [-0.075, 0.047, 0.046, 0.0],
+    [-0.125, 0.044, 0.03, 0.002],
+    [-0.155, 0.03, 0.018, 0.006],
+    [-0.168, 0.002, 0.01, 0.008],
+  ];
+  const ring = 14;
+  const positions: number[] = [];
+  const uvs: number[] = [];
+  const indices: number[] = [];
+
+  for (let i = 0; i < slices.length; i++) {
+    const [z, hw, h, lift] = slices[i];
+    for (let j = 0; j <= ring; j++) {
+      const a = (j / ring) * Math.PI * 2;
+      const x = Math.cos(a) * hw;
+      const sa = Math.sin(a);
+      const y = sa < 0 ? lift : lift + Math.pow(sa, 0.72) * h;
+      positions.push(x, y, z);
+      uvs.push(j / ring, i / (slices.length - 1));
+    }
+  }
+  const stride = ring + 1;
+  for (let i = 0; i < slices.length - 1; i++) {
+    for (let j = 0; j < ring; j++) {
+      const a = i * stride + j;
+      const b = a + stride;
+      indices.push(a, b, a + 1, a + 1, b, b + 1);
+    }
+  }
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+  geo.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
+  geo.setIndex(indices);
+  geo.computeVertexNormals();
+  return geo;
+}
+
+function buildSprayFanGeometry(): THREE.BufferGeometry {
+  const nx = 10;
+  const ny = 6;
+  const positions: number[] = [];
+  const uvs: number[] = [];
+  const indices: number[] = [];
+  for (let j = 0; j <= ny; j++) {
+    const v = j / ny;
+    for (let i = 0; i <= nx; i++) {
+      const u = i / nx;
+      const x = -v * 1.35 - Math.sin(u * Math.PI) * 0.28 * v;
+      const y = Math.pow(v, 0.72) * 1.05 * Math.sin(u * Math.PI);
+      const z = (u - 0.15) * 2.15 + v * 0.75;
+      positions.push(x, y, z);
+      uvs.push(u, 1 - v);
+    }
+  }
+  const st = nx + 1;
+  for (let j = 0; j < ny; j++) {
+    for (let i = 0; i < nx; i++) {
+      const a = j * st + i;
+      const b = a + st;
+      indices.push(a, a + 1, b, a + 1, b + 1, b);
+    }
+  }
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+  geo.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
+  geo.setIndex(indices);
+  geo.computeVertexNormals();
+  return geo;
+}
+
+function createDynamicLeashGeometry(): THREE.BufferGeometry {
+  const vertCount = LEASH_SEGMENTS * (LEASH_RADIAL + 1);
+  const positions = new Float32Array(vertCount * 3);
+  const indices: number[] = [];
+  const stride = LEASH_RADIAL + 1;
+  for (let i = 0; i < LEASH_SEGMENTS - 1; i++) {
+    for (let s = 0; s < LEASH_RADIAL; s++) {
+      const a = i * stride + s;
+      const b = a + stride;
+      indices.push(a, b, a + 1, a + 1, b, b + 1);
+    }
+  }
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+  geo.setIndex(indices);
+  return geo;
+}
+
+// ---------- Main Surfer Factory (High Detail P1 + Lightweight LOD P2–P8) ----------
+
+export function createSurfer(
+  initialSkinId: BoardSkinId = 'coral',
+  options?: CreateSurferOptions
+): SurferVisuals {
+  const isHigh = (options?.detail ?? 'high') === 'high';
   const root = new THREE.Group();
   const tiltGroup = new THREE.Group();
   const boardGroup = new THREE.Group();
@@ -75,177 +429,512 @@ export function createSurfer(initialSkinId: BoardSkinId = 'coral'): SurferVisual
 
   root.add(tiltGroup);
   tiltGroup.add(boardGroup);
-  tiltGroup.add(characterGroup);
+  // Character lives inside boardGroup so grounded feet & IK track board pitch/roll cleanly
+  boardGroup.add(characterGroup);
 
-  // 1. Sleek Surfboard shape (extruded rounded outline)
-  const boardShape = new THREE.Shape();
-  boardShape.moveTo(0, -1.35);
-  boardShape.bezierCurveTo(0.42, -1.25, 0.56, -0.45, 0.52, 0.45);
-  boardShape.bezierCurveTo(0.46, 1.05, 0.16, 1.38, 0, 1.52);
-  boardShape.bezierCurveTo(-0.16, 1.38, -0.46, 1.05, -0.52, 0.45);
-  boardShape.bezierCurveTo(-0.56, -0.45, -0.42, -1.25, 0, -1.35);
+  // Track disposable resources
+  const disposables: Array<{ dispose: () => void }> = [];
+  const track = <T extends { dispose: () => void }>(res: T): T => {
+    disposables.push(res);
+    return res;
+  };
 
-  const boardGeo = new THREE.ExtrudeGeometry(boardShape, {
-    depth: 0.1,
-    bevelEnabled: true,
-    bevelSegments: 2,
-    steps: 1,
-    bevelSize: 0.04,
-    bevelThickness: 0.035,
-  });
-  boardGeo.rotateX(-Math.PI / 2);
-  // Orient nose forward toward -Z
-  boardGeo.computeBoundingBox();
-
-  // Compute clean planar UVs across the deck so our painted board texture maps nicely
-  const posAttr = boardGeo.getAttribute('position');
-  const uvArr = new Float32Array(posAttr.count * 2);
-  for (let i = 0; i < posAttr.count; i++) {
-    const x = posAttr.getX(i);
-    const z = posAttr.getZ(i);
-    uvArr[i * 2] = THREE.MathUtils.clamp((x + 0.58) / 1.16, 0, 1);
-    uvArr[i * 2 + 1] = THREE.MathUtils.clamp((z + 1.55) / 2.95, 0, 1);
-  }
-  boardGeo.setAttribute('uv', new THREE.BufferAttribute(uvArr, 2));
-
+  // 1. Realistic Rocker Surfboard (NO cartoon inverted-hull outline!)
+  const boardGeo = track(buildRockerBoardGeometry(isHigh ? 24 : 14, isHigh ? 16 : 10));
   let currentSkin = getBoardSkin(initialSkinId);
   let boardTex = createBoardTexture(currentSkin);
-  const boardMat = new THREE.MeshStandardMaterial({
-    map: boardTex,
-    roughness: 0.25,
-    metalness: 0.06,
-  });
+  const boardRoughTex = isHigh ? track(createBoardRoughnessTexture()) : null;
+
+  const boardMat = isHigh
+    ? track(
+        new THREE.MeshPhysicalMaterial({
+          map: boardTex,
+          roughnessMap: boardRoughTex,
+          roughness: 1.0,
+          metalness: 0.04,
+          clearcoat: 1.0,
+          clearcoatRoughness: 0.08,
+          envMapIntensity: 0.95,
+        })
+      )
+    : track(
+        new THREE.MeshStandardMaterial({
+          map: boardTex,
+          roughness: 0.24,
+          metalness: 0.05,
+        })
+      );
 
   const boardMesh = new THREE.Mesh(boardGeo, boardMat);
-  boardMesh.position.y = 0.06;
-  boardMesh.castShadow = true;
   boardGroup.add(boardMesh);
 
-  // Illustrated deep-teal outline (inverted hull) so board pops against emerald water
-  const outlineMat = new THREE.MeshBasicMaterial({
-    color: 0x073240,
-    side: THREE.BackSide,
-  });
-  const boardOutline = new THREE.Mesh(boardGeo, outlineMat);
-  boardOutline.position.y = 0.055;
-  boardOutline.scale.set(1.045, 1.18, 1.028);
-  boardGroup.add(boardOutline);
-
-  // Tail fins
-  const finMat = new THREE.MeshStandardMaterial({ color: currentSkin.finColor, roughness: 0.4 });
-  const finGeo = new THREE.BoxGeometry(0.06, 0.22, 0.28);
-  const centerFin = new THREE.Mesh(finGeo, finMat);
-  centerFin.position.set(0, -0.04, 1.05);
-  centerFin.rotation.x = 0.22;
-  boardGroup.add(centerFin);
-
-  const sideFinL = new THREE.Mesh(finGeo, finMat);
-  sideFinL.position.set(-0.26, -0.02, 0.85);
-  sideFinL.scale.set(0.8, 0.8, 0.8);
-  sideFinL.rotation.z = 0.16;
-  boardGroup.add(sideFinL);
-
-  const sideFinR = new THREE.Mesh(finGeo, finMat);
-  sideFinR.position.set(0.26, -0.02, 0.85);
-  sideFinR.scale.set(0.8, 0.8, 0.8);
-  sideFinR.rotation.z = -0.16;
-  boardGroup.add(sideFinR);
-
-  // 2. Stylized Illustrated Surfer Character (facing sideways/forward in goofy/regular stance)
-  const skinMat = new THREE.MeshStandardMaterial({ color: 0xf4b98d, roughness: 0.65 });
-  const rashguardMat = new THREE.MeshStandardMaterial({ color: 0x0b3a48, roughness: 0.55 });
-  const stripeMat = new THREE.MeshStandardMaterial({ color: 0xff6b4a, roughness: 0.5 });
-  const shortsMat = new THREE.MeshStandardMaterial({ color: 0x16c5b9, roughness: 0.6 });
-  const hairMat = new THREE.MeshStandardMaterial({ color: 0x2c221e, roughness: 0.8 });
-
-  // Legs group (pivots for crouch)
-  const leftLeg = new THREE.Mesh(new THREE.CapsuleGeometry(0.11, 0.42, 6, 8), skinMat);
-  leftLeg.position.set(-0.1, 0.52, -0.34);
-  leftLeg.rotation.x = 0.22;
-
-  const rightLeg = new THREE.Mesh(new THREE.CapsuleGeometry(0.11, 0.42, 6, 8), skinMat);
-  rightLeg.position.set(0.12, 0.52, 0.36);
-  rightLeg.rotation.x = -0.26;
-
-  // Shorts / Pelvis
-  const hips = new THREE.Group();
-  hips.position.set(0, 0.88, 0.02);
-  const shortsMesh = new THREE.Mesh(new THREE.BoxGeometry(0.46, 0.28, 0.36), shortsMat);
-  hips.add(shortsMesh);
-
-  // Torso group
-  const torsoGroup = new THREE.Group();
-  torsoGroup.position.set(0, 0.16, 0);
-  hips.add(torsoGroup);
-
-  const chest = new THREE.Mesh(new THREE.CapsuleGeometry(0.22, 0.38, 6, 10), rashguardMat);
-  chest.position.y = 0.32;
-  chest.scale.set(1.05, 1.0, 0.78);
-  torsoGroup.add(chest);
-
-  const chestBand = new THREE.Mesh(new THREE.CylinderGeometry(0.23, 0.22, 0.14, 12), stripeMat);
-  chestBand.position.y = 0.26;
-  chestBand.scale.set(1.04, 1.0, 0.78);
-  torsoGroup.add(chestBand);
-
-  // Head + bright sunlit hair tuft
-  const headGroup = new THREE.Group();
-  headGroup.position.set(0, 0.78, -0.04);
-  const headMesh = new THREE.Mesh(new THREE.SphereGeometry(0.21, 14, 12), skinMat);
-  headGroup.add(headMesh);
-
-  const hairCap = new THREE.Mesh(
-    new THREE.SphereGeometry(0.225, 12, 10, 0, Math.PI * 2, 0, Math.PI * 0.58),
-    hairMat
+  // Swept hydrodynamic thruster fins
+  const finGeo = track(buildCurvedFinGeometry());
+  const finMat = track(
+    new THREE.MeshStandardMaterial({
+      color: currentSkin.finColor,
+      roughness: 0.28,
+      metalness: 0.08,
+    })
   );
-  hairCap.position.set(0, 0.03, 0.03);
-  hairCap.rotation.x = -0.2;
-  headGroup.add(hairCap);
+  const centerFin = new THREE.Mesh(finGeo, finMat);
+  centerFin.position.set(0, 0.04, 1.08);
+  const sideFinL = new THREE.Mesh(finGeo, finMat);
+  sideFinL.position.set(-0.24, 0.04, 0.86);
+  sideFinL.scale.set(0.88, 0.88, 0.88);
+  sideFinL.rotation.set(0, 0.1, 0.14);
+  const sideFinR = new THREE.Mesh(finGeo, finMat);
+  sideFinR.position.set(0.24, 0.04, 0.86);
+  sideFinR.scale.set(0.88, 0.88, 0.88);
+  sideFinR.rotation.set(0, -0.1, -0.14);
+  boardGroup.add(centerFin, sideFinL, sideFinR);
 
-  // Sunglasses for extra sunny coastal charm
-  const glassMat = new THREE.MeshStandardMaterial({ color: 0x102a36, roughness: 0.15, metalness: 0.4 });
-  const shades = new THREE.Mesh(new THREE.BoxGeometry(0.28, 0.08, 0.09), glassMat);
-  shades.position.set(-0.04, 0.02, -0.19);
-  headGroup.add(shades);
+  // 2. PBR Materials (wet skin, neoprene weave, dark hair, mirror sunglasses)
+  const neopreneBump = isHigh ? track(createNeopreneBumpTexture()) : null;
+  const skinMat = isHigh
+    ? track(
+        new THREE.MeshPhysicalMaterial({
+          color: 0xd68f64,
+          roughness: 0.34,
+          clearcoat: 0.34,
+          clearcoatRoughness: 0.26,
+          envMapIntensity: 0.72,
+        })
+      )
+    : track(new THREE.MeshStandardMaterial({ color: 0xd68f64, roughness: 0.42 }));
 
-  torsoGroup.add(headGroup);
+  const wetsuitMat = isHigh
+    ? track(
+        new THREE.MeshPhysicalMaterial({
+          color: 0x0b2a36,
+          roughness: 0.46,
+          bumpMap: neopreneBump,
+          bumpScale: 0.012,
+          clearcoat: 0.22,
+          clearcoatRoughness: 0.45,
+          envMapIntensity: 0.55,
+        })
+      )
+    : track(new THREE.MeshStandardMaterial({ color: 0x0b2a36, roughness: 0.5 }));
 
-  // Arms for dynamic balance & barrel hand-drag!
-  const leftArmPivot = new THREE.Group();
-  leftArmPivot.position.set(-0.22, 0.47, -0.02);
-  const leftArm = new THREE.Mesh(new THREE.CapsuleGeometry(0.085, 0.42, 6, 8), skinMat);
-  leftArm.position.set(-0.15, -0.04, -0.1);
-  leftArm.rotation.z = -1.15;
-  leftArm.rotation.x = 0.35;
-  leftArmPivot.add(leftArm);
-  torsoGroup.add(leftArmPivot);
+  const stripeMat = track(
+    new THREE.MeshStandardMaterial({ color: currentSkin.deckPrimary, roughness: 0.44 })
+  );
+  const shortsMat = track(
+    new THREE.MeshStandardMaterial({ color: 0x0d9d96, roughness: 0.48 })
+  );
+  const hairMat = isHigh
+    ? track(
+        new THREE.MeshPhysicalMaterial({
+          color: 0x1c130e,
+          roughness: 0.32,
+          clearcoat: 0.48,
+          clearcoatRoughness: 0.28,
+        })
+      )
+    : track(new THREE.MeshStandardMaterial({ color: 0x1c130e, roughness: 0.45 }));
 
-  const rightArmPivot = new THREE.Group();
-  rightArmPivot.position.set(0.22, 0.47, 0.02);
-  const rightArm = new THREE.Mesh(new THREE.CapsuleGeometry(0.085, 0.42, 6, 8), skinMat);
-  rightArm.position.set(0.15, -0.03, 0.14);
-  rightArm.rotation.z = 1.15;
-  rightArm.rotation.x = -0.25;
-  rightArmPivot.add(rightArm);
-  torsoGroup.add(rightArmPivot);
+  const glassMat = track(
+    new THREE.MeshPhysicalMaterial({
+      color: 0x0a1e2c,
+      roughness: 0.06,
+      metalness: 0.92,
+      clearcoat: 1.0,
+      clearcoatRoughness: 0.04,
+      envMapIntensity: 1.2,
+    })
+  );
+  const leashMat = track(new THREE.MeshStandardMaterial({ color: 0xfa5c38, roughness: 0.45 }));
 
-  // Twist body naturally into a surfer stance (facing slightly toward the wave face on right)
-  characterGroup.add(leftLeg, rightLeg, hips);
-  characterGroup.rotation.y = 0.58;
+  // 3. Shared Anatomical Geometries
+  const segs = isHigh ? 14 : 9;
+  const footGeo = track(buildFootGeometry());
+  const thighGeo = track(
+    buildLathe(
+      [
+        [0.068, -LIMB_BASE_LEN],
+        [0.084, -0.28],
+        [0.102, -0.12],
+        [0.108, -0.02],
+        [0.098, 0.03],
+        [0.001, 0.05],
+      ],
+      segs
+    )
+  );
+  const shinGeo = track(
+    buildLathe(
+      [
+        [0.047, -LIMB_BASE_LEN],
+        [0.054, -0.32],
+        [0.072, -0.18],
+        [0.072, -0.07],
+        [0.066, 0.0],
+        [0.001, 0.025],
+      ],
+      segs
+    )
+  );
+  const kneeGeo = track(new THREE.SphereGeometry(0.067, 10, 8));
+  const ankleGeo = track(new THREE.SphereGeometry(0.047, 9, 7));
+  const upperArmGeo = track(
+    buildLathe(
+      [
+        [0.044, -0.28],
+        [0.056, -0.16],
+        [0.064, -0.05],
+        [0.066, 0.01],
+        [0.001, 0.03],
+      ],
+      segs - 2
+    )
+  );
+  const forearmGeo = track(
+    buildLathe(
+      [
+        [0.031, -0.26],
+        [0.042, -0.14],
+        [0.052, -0.04],
+        [0.046, 0.01],
+        [0.001, 0.02],
+      ],
+      segs - 2
+    )
+  );
+  const handGeo = track(new THREE.SphereGeometry(0.046, 8, 6));
+  const torsoGeo = track(
+    buildLathe(
+      [
+        [0.155, 0.0],
+        [0.165, 0.12],
+        [0.195, 0.28],
+        [0.225, 0.44],
+        [0.18, 0.52],
+        [0.065, 0.54],
+      ],
+      segs
+    )
+  );
+  const shortsGeo = track(
+    buildLathe(
+      [
+        [0.001, -0.17],
+        [0.155, -0.16],
+        [0.182, -0.11],
+        [0.19, -0.02],
+        [0.178, 0.06],
+        [0.156, 0.11],
+        [0.12, 0.125],
+        [0.001, 0.13],
+      ],
+      segs
+    )
+  );
+  const neckGeo = track(
+    buildLathe(
+      [
+        [0.072, -0.04],
+        [0.064, 0.02],
+        [0.059, 0.1],
+        [0.062, 0.16],
+        [0.068, 0.22],
+      ],
+      12
+    )
+  );
+  const headGeo = track(
+    buildLathe(
+      [
+        [0.001, -0.155],
+        [0.095, -0.125],
+        [0.128, -0.055],
+        [0.138, 0.02],
+        [0.142, 0.09],
+        [0.118, 0.16],
+        [0.06, 0.2],
+        [0.001, 0.21],
+      ],
+      segs
+    )
+  );
+  const hairGeo = track(
+    buildLathe(
+      [
+        [0.001, -0.13],
+        [0.092, -0.11],
+        [0.134, -0.04],
+        [0.156, 0.04],
+        [0.152, 0.12],
+        [0.118, 0.19],
+        [0.045, 0.225],
+        [0.001, 0.23],
+      ],
+      segs
+    )
+  );
+  const napeHairGeo = track(new THREE.SphereGeometry(0.1, 9, 7));
+  const bandGeo = track(new THREE.CylinderGeometry(0.228, 0.22, 0.14, 14));
+  const lensGeo = track(new THREE.BoxGeometry(0.095, 0.048, 0.028));
+  const bridgeGeo = track(new THREE.BoxGeometry(0.04, 0.014, 0.02));
+  const noseEarGeo = track(new THREE.SphereGeometry(0.026, 7, 6));
 
-  // Soft grounded shadow disc beneath the board
-  const shadowGeo = new THREE.CircleGeometry(0.95, 16);
+  // 4. Planted Feet (Regular stance: left front -42° at z=-0.26, right back -76° on traction pad z=+0.58)
+  const F_X = -0.025;
+  const F_Z = -0.26;
+  const F_DECK_Y = boardDeckY(F_X, F_Z) + 0.002;
+  const F_SLOPE_Z = Math.atan2(boardDeckY(F_X, F_Z + 0.06) - boardDeckY(F_X, F_Z - 0.06), 0.12);
+  const F_SLOPE_X = Math.atan2(boardDeckY(F_X + 0.05, F_Z) - boardDeckY(F_X - 0.05, F_Z), 0.1);
+  const F_YAW = -0.733; // -42°
+
+  const B_X = 0.025;
+  const B_Z = 0.58;
+  const B_DECK_Y = boardDeckY(B_X, B_Z) + 0.008;
+  const B_SLOPE_Z = Math.atan2(boardDeckY(B_X, B_Z + 0.06) - boardDeckY(B_X, B_Z - 0.06), 0.12);
+  const B_SLOPE_X = Math.atan2(boardDeckY(B_X + 0.05, B_Z) - boardDeckY(B_X - 0.05, B_Z), 0.1);
+  const B_YAW = -1.326; // -76°
+
+  const frontFoot = new THREE.Mesh(footGeo, skinMat);
+  frontFoot.position.set(F_X, F_DECK_Y, F_Z);
+  frontFoot.rotation.set(-F_SLOPE_Z, F_YAW, F_SLOPE_X);
+  const backFoot = new THREE.Mesh(footGeo, skinMat);
+  backFoot.position.set(B_X, B_DECK_Y, B_Z);
+  backFoot.rotation.set(-B_SLOPE_Z, B_YAW, B_SLOPE_X);
+  characterGroup.add(frontFoot, backFoot);
+
+  // Pre-compute fixed ankle talus positions in board-local space (zero GC)
+  frontFoot.updateMatrix();
+  backFoot.updateMatrix();
+  const fAnklePos = new THREE.Vector3(0, 0.072, 0.032).applyMatrix4(frontFoot.matrix);
+  const bAnklePos = new THREE.Vector3(0, 0.072, 0.032).applyMatrix4(backFoot.matrix);
+
+  // IK limb meshes positioned in board-local space
+  const fThigh = new THREE.Mesh(thighGeo, skinMat);
+  const fShin = new THREE.Mesh(shinGeo, skinMat);
+  const fKnee = new THREE.Mesh(kneeGeo, skinMat);
+  const fAnkle = new THREE.Mesh(ankleGeo, skinMat);
+  const bThigh = new THREE.Mesh(thighGeo, skinMat);
+  const bShin = new THREE.Mesh(shinGeo, skinMat);
+  const bKnee = new THREE.Mesh(kneeGeo, skinMat);
+  const bAnkle = new THREE.Mesh(ankleGeo, skinMat);
+  fAnkle.position.copy(fAnklePos);
+  bAnkle.position.copy(bAnklePos);
+  characterGroup.add(fThigh, fShin, fKnee, fAnkle, bThigh, bShin, bKnee, bAnkle);
+
+  // Dynamic ankle leash cuff + cord (P1 high-detail only)
+  let leashMesh: THREE.Mesh | null = null;
+  let leashGeo: THREE.BufferGeometry | null = null;
+  let leashPosAttr: THREE.BufferAttribute | null = null;
+  const plugY = boardDeckY(0, 1.24) + 0.014;
+  if (isHigh) {
+    const cuff = new THREE.Mesh(bandGeo, leashMat);
+    cuff.position.set(bAnklePos.x, bAnklePos.y + 0.028, bAnklePos.z);
+    cuff.scale.set(0.228, 0.34, 0.228);
+    characterGroup.add(cuff);
+
+    leashGeo = track(createDynamicLeashGeometry());
+    leashPosAttr = leashGeo.getAttribute('position') as THREE.BufferAttribute;
+    leashMesh = new THREE.Mesh(leashGeo, leashMat);
+    boardGroup.add(leashMesh);
+
+    // Populate initial leash cord vertices once (zero GC per frame)
+    const arr = leashPosAttr.array as Float32Array;
+    const endX = bAnklePos.x - 0.05;
+    const endY = bAnklePos.y + 0.028;
+    const endZ = bAnklePos.z + 0.02;
+    let ptr = 0;
+    for (let i = 0; i < LEASH_SEGMENTS; i++) {
+      const u = i / (LEASH_SEGMENTS - 1);
+      const droop = Math.sin(u * Math.PI);
+      const cx = (endX) * u - droop * 0.22;
+      const cy = Math.max(0.11, plugY + (endY - plugY) * u - droop * 0.14);
+      const cz = 1.24 + (endZ - 1.24) * u;
+      for (let s = 0; s <= LEASH_RADIAL; s++) {
+        const a = (s / LEASH_RADIAL) * Math.PI * 2;
+        arr[ptr++] = cx + Math.cos(a) * 0.014;
+        arr[ptr++] = cy + Math.sin(a) * 0.014;
+        arr[ptr++] = cz;
+      }
+    }
+    leashPosAttr.needsUpdate = true;
+    leashGeo.computeVertexNormals();
+  }
+
+  // 5. Pelvis -> Spine/Torso -> Wetsuit Collar -> Neck -> Head -> Swept Wet Hair + Nape Tuft
+  const pelvisGroup = new THREE.Group();
+  characterGroup.add(pelvisGroup);
+
+  const shortsMesh = new THREE.Mesh(shortsGeo, shortsMat);
+  shortsMesh.scale.set(1.12, 1.0, 0.86);
+  pelvisGroup.add(shortsMesh);
+
+  const torsoGroup = new THREE.Group();
+  torsoGroup.position.set(0, 0.08, 0);
+  pelvisGroup.add(torsoGroup);
+
+  const torsoMesh = new THREE.Mesh(torsoGeo, wetsuitMat);
+  torsoMesh.scale.set(1.06, 1.0, 0.74);
+  torsoGroup.add(torsoMesh);
+
+  const chestStripe = new THREE.Mesh(bandGeo, stripeMat);
+  chestStripe.position.y = 0.3;
+  chestStripe.scale.set(0.96, 0.9, 0.68);
+  torsoGroup.add(chestStripe);
+
+  const collar = new THREE.Mesh(bandGeo, wetsuitMat);
+  collar.position.y = 0.505;
+  collar.scale.set(0.37, 0.42, 0.35);
+  torsoGroup.add(collar);
+
+  const neckGroup = new THREE.Group();
+  neckGroup.position.set(0, 0.5, -0.005);
+  torsoGroup.add(neckGroup);
+
+  const neckMesh = new THREE.Mesh(neckGeo, skinMat);
+  neckGroup.add(neckMesh);
+
+  const headGroup = new THREE.Group();
+  headGroup.position.set(0, 0.215, -0.012);
+  headGroup.rotation.x = 0.04;
+  neckGroup.add(headGroup);
+
+  headGroup.add(new THREE.Mesh(headGeo, skinMat));
+
+  const nose = new THREE.Mesh(noseEarGeo, skinMat);
+  nose.position.set(0, -0.01, -0.142);
+  nose.scale.set(0.92, 1.38, 1.2);
+  const earL = new THREE.Mesh(noseEarGeo, skinMat);
+  earL.position.set(-0.135, 0.01, 0);
+  earL.scale.set(0.84, 1.5, 1.1);
+  const earR = new THREE.Mesh(noseEarGeo, skinMat);
+  earR.position.set(0.135, 0.01, 0);
+  earR.scale.set(0.84, 1.5, 1.1);
+  headGroup.add(nose, earL, earR);
+
+  // Wet hair sweeping BACK (+rotX) over the occiput & nape (뒷덜미)
+  const hairMesh = new THREE.Mesh(hairGeo, hairMat);
+  hairMesh.position.set(0, 0.015, 0.032);
+  hairMesh.scale.set(1.0, 0.96, 1.12);
+  const napeHair = new THREE.Mesh(napeHairGeo, hairMat);
+  napeHair.position.set(0, -0.065, 0.095);
+  napeHair.scale.set(1.1, 0.75, 0.78);
+  headGroup.add(hairMesh, napeHair);
+
+  // Wrap-around mirrored sunglasses facing -Z
+  const lensL = new THREE.Mesh(lensGeo, glassMat);
+  lensL.position.set(-0.048, 0.025, -0.132);
+  lensL.rotation.y = 0.18;
+  const lensR = new THREE.Mesh(lensGeo, glassMat);
+  lensR.position.set(0.048, 0.025, -0.132);
+  lensR.rotation.y = -0.18;
+  const bridge = new THREE.Mesh(bridgeGeo, glassMat);
+  bridge.position.set(0, 0.032, -0.138);
+  headGroup.add(lensL, lensR, bridge);
+
+  // 6. Two-joint Arms (upperArm -> elbow -> forearm -> hand)
+  const leftShoulder = new THREE.Group();
+  leftShoulder.position.set(-0.22, 0.44, -0.02);
+  leftShoulder.add(new THREE.Mesh(upperArmGeo, skinMat));
+  const leftElbow = new THREE.Group();
+  leftElbow.position.set(0, -0.27, 0);
+  leftElbow.add(new THREE.Mesh(forearmGeo, skinMat));
+  const leftHand = new THREE.Mesh(handGeo, skinMat);
+  leftHand.position.set(0, -0.27, 0);
+  leftHand.scale.set(0.92, 1.22, 0.6);
+  leftElbow.add(leftHand);
+  leftShoulder.add(leftElbow);
+  torsoGroup.add(leftShoulder);
+
+  const rightShoulder = new THREE.Group();
+  rightShoulder.position.set(0.22, 0.44, 0.02);
+  rightShoulder.add(new THREE.Mesh(upperArmGeo, skinMat));
+  const rightElbow = new THREE.Group();
+  rightElbow.position.set(0, -0.27, 0);
+  rightElbow.add(new THREE.Mesh(forearmGeo, skinMat));
+  const rightHand = new THREE.Mesh(handGeo, skinMat);
+  rightHand.position.set(0, -0.27, 0);
+  rightHand.scale.set(0.92, 1.22, 0.6);
+  rightElbow.add(rightHand);
+  rightShoulder.add(rightElbow);
+  torsoGroup.add(rightShoulder);
+
+  // 7. Roostertail spray fan (P1 high-detail only, clears back foot toes cleanly)
+  let sprayFan: THREE.Mesh | null = null;
+  let sprayMat: THREE.MeshBasicMaterial | null = null;
+  if (isHigh) {
+    const sprayGeo = track(buildSprayFanGeometry());
+    const sprayTex = track(createSprayFanTexture());
+    sprayMat = track(
+      new THREE.MeshBasicMaterial({
+        map: sprayTex,
+        transparent: true,
+        opacity: 0.6,
+        depthWrite: false,
+        side: THREE.DoubleSide,
+      })
+    );
+    sprayFan = new THREE.Mesh(sprayGeo, sprayMat);
+    boardGroup.add(sprayFan);
+  }
+
+  // 8. Soft grounded contact shadow decal (works cleanly on custom GPU wave shader)
+  const shadowGeo = track(new THREE.PlaneGeometry(1.75, 2.95));
   shadowGeo.rotateX(-Math.PI / 2);
-  const shadowMat = new THREE.MeshBasicMaterial({
-    color: 0x043d4c,
-    transparent: true,
-    opacity: 0.24,
-    depthWrite: false,
-  });
+  const shadowTex = track(createSoftShadowTexture());
+  const shadowMat = track(
+    new THREE.MeshBasicMaterial({
+      map: shadowTex,
+      transparent: true,
+      opacity: 0.68,
+      depthWrite: false,
+    })
+  );
   const shadowDisc = new THREE.Mesh(shadowGeo, shadowMat);
-  shadowDisc.position.y = 0.02;
-  shadowDisc.scale.set(0.85, 1, 1.45);
+  shadowDisc.position.y = 0.025;
   root.add(shadowDisc);
+
+  // ---------- Zero-Allocation Scratch Objects for 2-Bone Analytical IK ----------
+  const _fHip = new THREE.Vector3();
+  const _bHip = new THREE.Vector3();
+  const _fPole = new THREE.Vector3();
+  const _bPole = new THREE.Vector3();
+  const _fKnee = new THREE.Vector3();
+  const _bKnee = new THREE.Vector3();
+  const _dir = new THREE.Vector3();
+  const _perp = new THREE.Vector3();
+  const _negY = new THREE.Vector3(0, -1, 0);
+
+  function solveTwoBoneIK(
+    hip: THREE.Vector3,
+    ankle: THREE.Vector3,
+    pole: THREE.Vector3,
+    outKnee: THREE.Vector3
+  ): void {
+    _dir.subVectors(ankle, hip);
+    const rawD = Math.max(0.0001, _dir.length());
+    const d = THREE.MathUtils.clamp(rawD, 0.06, LIMB_BASE_LEN * 2 - 0.01);
+    _dir.multiplyScalar(1 / rawD);
+
+    const along = (d * 0.5);
+    const perpLen = Math.sqrt(Math.max(0, LIMB_BASE_LEN * LIMB_BASE_LEN - along * along));
+
+    _perp.subVectors(pole, hip);
+    const pDotU = _perp.dot(_dir);
+    _perp.addScaledVector(_dir, -pDotU);
+    const pLen = _perp.length();
+    if (pLen < 0.0001) _perp.set(1, 0, 0);
+    else _perp.multiplyScalar(1 / pLen);
+
+    outKnee.copy(hip).addScaledVector(_dir, along).addScaledVector(_perp, perpLen);
+  }
+
+  function placeSegment(mesh: THREE.Mesh, from: THREE.Vector3, to: THREE.Vector3): void {
+    _dir.subVectors(to, from);
+    const len = Math.max(0.001, _dir.length());
+    _dir.multiplyScalar(1 / len);
+    mesh.position.copy(from);
+    mesh.quaternion.setFromUnitVectors(_negY, _dir);
+    mesh.scale.set(1, len / LIMB_BASE_LEN, 1);
+  }
 
   function setSkin(skinId: BoardSkinId) {
     currentSkin = getBoardSkin(skinId);
@@ -277,67 +966,95 @@ export function createSurfer(initialSkinId: BoardSkinId = 'coral'): SurferVisual
     inBarrel: boolean;
     invulnBlink: boolean;
   }) {
-    // Flicker gently during post-wipeout recovery
     tiltGroup.visible = !invulnBlink || Math.floor(time * 16) % 2 === 0;
 
-    // Board carving roll & pitch
+    // Board carving bank & yaw (nose -Z turns RIGHT +X when lean > 0!)
     boardGroup.rotation.z = -lean * 0.42;
-    boardGroup.rotation.y = lean * 0.24 + spinAngle;
+    boardGroup.rotation.y = -lean * 0.22 + spinAngle;
     boardGroup.rotation.x = flipAngle;
 
-    // Character follows spin/flip + leans dynamically into the wave
-    characterGroup.rotation.y = 0.58 + lean * 0.16 + spinAngle;
-    characterGroup.rotation.x = flipAngle;
+    const effectiveCrouch = THREE.MathUtils.clamp(crouch + (inBarrel ? 0.56 : 0), 0, 1);
+    const breath = Math.sin(time * 4.5) * 0.018;
 
-    // Expressive crouch when inside the barrel or pumping
-    const effectiveCrouch = THREE.MathUtils.clamp(crouch + (inBarrel ? 0.55 : 0), 0, 1);
-    const breath = Math.sin(time * 4.5) * 0.025;
+    // Pelvis (Regular stance: -62° facing +X wave, leans FORWARD with negative rotX!)
+    const pelvisPitch = -0.06 - effectiveCrouch * 0.16;
+    pelvisGroup.position.set(
+      -lean * 0.1 + 0.02,
+      0.8 - effectiveCrouch * 0.24 + breath,
+      0.15 - effectiveCrouch * 0.05
+    );
+    pelvisGroup.rotation.set(pelvisPitch, -1.08 - lean * 0.1, -lean * 0.12);
+    pelvisGroup.updateMatrix();
 
-    hips.position.y = 0.88 - effectiveCrouch * 0.26 + breath;
-    torsoGroup.rotation.x = 0.18 + effectiveCrouch * 0.42;
-    torsoGroup.rotation.z = -lean * 0.25;
+    // Solve exact hip socket positions in board-local space -> 2-Bone Analytical IK -> Knees!
+    _fHip.set(-0.118, 0.02, 0).applyMatrix4(pelvisGroup.matrix);
+    _bHip.set(0.118, 0.02, 0).applyMatrix4(pelvisGroup.matrix);
+    _fPole.set(_fHip.x + 0.85, _fHip.y - 0.18, _fHip.z - 0.8);
+    _bPole.set(_bHip.x + 0.72, _bHip.y - 0.34 - effectiveCrouch * 0.14, _bHip.z - 0.56);
 
-    // Knees bend
-    leftLeg.position.y = 0.52 - effectiveCrouch * 0.11;
-    leftLeg.rotation.x = 0.22 + effectiveCrouch * 0.42;
-    rightLeg.position.y = 0.52 - effectiveCrouch * 0.11;
-    rightLeg.rotation.x = -0.26 - effectiveCrouch * 0.35;
+    solveTwoBoneIK(_fHip, fAnklePos, _fPole, _fKnee);
+    solveTwoBoneIK(_bHip, bAnklePos, _bPole, _bKnee);
 
-    // Arms reach gracefully — right hand skims the emerald wave wall inside the barrel!
+    placeSegment(fThigh, _fHip, _fKnee);
+    placeSegment(fShin, _fKnee, fAnklePos);
+    fKnee.position.copy(_fKnee);
+
+    placeSegment(bThigh, _bHip, _bKnee);
+    placeSegment(bShin, _bKnee, bAnklePos);
+    bKnee.position.copy(_bKnee);
+
+    // Torso: forward lean (-rotX), opens further forward toward nose (-Z -> cumulative -36°)
+    const spinePitch = -0.12 - effectiveCrouch * 0.26 - (airborne ? 0.1 : 0);
+    torsoGroup.rotation.set(spinePitch, 0.46 - lean * 0.14, -lean * 0.12);
+
+    // Neck/Head: counter-pitched UP (+rotX) to look level straight down the wave line (-16°)
+    neckGroup.rotation.set(-(pelvisPitch + spinePitch) * 0.88 - 0.04, 0.34, 0);
+
+    // Wet swept hair flows BACK (+rotX) over the occiput & nape
+    const hairFlow = 0.2 + Math.sin(time * 7.2) * 0.035;
+    hairMesh.rotation.x = hairFlow;
+    napeHair.rotation.x = hairFlow * 0.5;
+
+    // Two-joint Arms (+rotX = forward toward -Z)
     if (airborne) {
-      leftArmPivot.rotation.z = -0.65;
-      rightArmPivot.rotation.z = 0.65;
-      leftArmPivot.rotation.x = -0.3;
-      rightArmPivot.rotation.x = 0.2;
+      leftShoulder.rotation.set(0.92, 0.14, -0.22);
+      leftElbow.rotation.set(0.36, 0, 0.08);
+      rightShoulder.rotation.set(-0.32, 0, 1.15);
+      rightElbow.rotation.set(0.38, 0, 0);
     } else if (inBarrel) {
-      leftArmPivot.rotation.z = 0.35;
-      rightArmPivot.rotation.z = -0.35;
-      rightArmPivot.rotation.x = 0.25;
-      leftArmPivot.rotation.x = -0.15;
+      leftShoulder.rotation.set(0.78, 0.1, -0.52);
+      leftElbow.rotation.set(0.58, 0, 0);
+      rightShoulder.rotation.set(0.18, -0.15, 1.08);
+      rightElbow.rotation.set(0.16, 0, 0.06);
     } else {
-      leftArmPivot.rotation.z = Math.sin(time * 2.5) * 0.08 - lean * 0.32;
-      rightArmPivot.rotation.z = Math.cos(time * 2.5) * 0.08 - lean * 0.32;
-      leftArmPivot.rotation.x = 0;
-      rightArmPivot.rotation.x = 0;
+      const sway = Math.sin(time * 2.5) * 0.06;
+      leftShoulder.rotation.set(0.38 + sway, 0, -0.92 - lean * 0.22);
+      leftElbow.rotation.set(0.46, 0, 0);
+      rightShoulder.rotation.set(-0.22 - sway, 0, 0.86 - lean * 0.22);
+      rightElbow.rotation.set(0.38, 0, 0);
+    }
+
+    // Roostertail spray fan erupts cleanly outside carving rail
+    if (sprayFan && sprayMat) {
+      sprayFan.visible = !airborne && Math.abs(lean) > 0.08;
+      if (sprayFan.visible) {
+        const fanDir = lean >= 0 ? 1 : -1;
+        const absL = Math.abs(lean);
+        sprayFan.position.set(fanDir * 0.5, 0.04, 0.52);
+        sprayFan.rotation.y = fanDir > 0 ? 0.12 : Math.PI - 0.12;
+        sprayFan.scale.set(0.85 + absL * 0.55, 0.65 + absL * 0.5, 1.0);
+        sprayMat.opacity = Math.min(0.72, 0.25 + absL * 0.55);
+      }
     }
 
     shadowDisc.visible = !airborne;
-    shadowDisc.scale.set(0.85, 1, 1.45);
+    shadowDisc.scale.set(0.95 + Math.abs(lean) * 0.12, 1, 1.05);
   }
 
   function dispose() {
-    boardGeo.dispose();
-    boardMat.dispose();
     boardTex.dispose();
-    finGeo.dispose();
-    finMat.dispose();
-    shadowGeo.dispose();
-    shadowMat.dispose();
-    skinMat.dispose();
-    rashguardMat.dispose();
-    stripeMat.dispose();
-    shortsMat.dispose();
-    hairMat.dispose();
+    for (const d of disposables) d.dispose();
+    if (leashMesh) leashMesh.geometry = leashGeo!;
   }
 
   return { root, tiltGroup, boardGroup, characterGroup, setSkin, updatePose, dispose };
@@ -353,7 +1070,10 @@ export interface RacerBadgeSprite {
  * Lightweight overhead name/rank badge sprite rendered via a single 192x56 CanvasTexture.
  * Updated only when a racer's label or role (human vs AI tier) changes.
  */
-export function createRacerBadgeSprite(initialLabel: string, initialBgHex: string): RacerBadgeSprite {
+export function createRacerBadgeSprite(
+  initialLabel: string,
+  initialBgHex: string
+): RacerBadgeSprite {
   const canvas = document.createElement('canvas');
   canvas.width = 192;
   canvas.height = 56;
@@ -379,18 +1099,15 @@ export function createRacerBadgeSprite(initialLabel: string, initialBgHex: strin
     currentKey = key;
 
     ctx.clearRect(0, 0, canvas.width, canvas.height);
-    // Pill background
     ctx.fillStyle = bgHex;
     ctx.beginPath();
     ctx.roundRect(10, 8, 172, 40, 20);
     ctx.fill();
 
-    // Crisp white border
     ctx.strokeStyle = 'rgba(255,255,255,0.92)';
     ctx.lineWidth = 3;
     ctx.stroke();
 
-    // Bold legible text
     ctx.font = '800 22px "Plus Jakarta Sans", "Noto Sans KR", sans-serif';
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';

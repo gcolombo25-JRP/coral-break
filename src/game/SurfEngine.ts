@@ -71,6 +71,7 @@ export class SurfEngine {
 
   private hemiLight: THREE.HemisphereLight;
   private sunLight: THREE.DirectionalLight;
+  private envRT: THREE.WebGLRenderTarget | null = null;
   private currentTheme: AtmosphereTheme;
   private targetTheme: AtmosphereTheme;
   private dropletTimer = 0;
@@ -261,17 +262,58 @@ export class SurfEngine {
     this.hemiLight = new THREE.HemisphereLight(
       this.currentTheme.hemiSky.getHex(),
       this.currentTheme.hemiGround.getHex(),
-      1.05
+      0.88
     );
     this.scene.add(this.hemiLight);
 
-    this.sunLight = new THREE.DirectionalLight(this.currentTheme.sunColor.getHex(), 1.85);
+    this.sunLight = new THREE.DirectionalLight(this.currentTheme.sunColor.getHex(), 2.15);
     this.sunLight.position.copy(this.currentTheme.sunDir).multiplyScalar(48);
     this.scene.add(this.sunLight);
 
-    const rimLight = new THREE.DirectionalLight(0x7ff5ef, 0.72);
+    const rimLight = new THREE.DirectionalLight(0x7ff5ef, 0.56);
     rimLight.position.set(-18, 12, 22);
     this.scene.add(rimLight);
+
+    // Procedural tropical sky + emerald ocean IBL environment map (0 KB external assets!)
+    const pmrem = new THREE.PMREMGenerator(this.renderer);
+    pmrem.compileEquirectangularShader();
+    const envScene = new THREE.Scene();
+    const skyGeo = new THREE.SphereGeometry(20, 24, 16);
+    const skyMat = new THREE.ShaderMaterial({
+      side: THREE.BackSide,
+      uniforms: {
+        uSunDir: { value: this.currentTheme.sunDir.clone().normalize() },
+      },
+      vertexShader: /* glsl */ `
+        varying vec3 vDir;
+        void main() {
+          vDir = normalize(position);
+          gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+        }
+      `,
+      fragmentShader: /* glsl */ `
+        uniform vec3 uSunDir;
+        varying vec3 vDir;
+        void main() {
+          vec3 d = normalize(vDir);
+          vec3 skyLow = vec3(0.72, 0.94, 0.98);
+          vec3 skyHigh = vec3(0.14, 0.56, 0.88);
+          vec3 ocean = vec3(0.03, 0.42, 0.48);
+          vec3 col = d.y >= 0.0
+            ? mix(skyLow, skyHigh, pow(d.y, 0.65))
+            : mix(vec3(0.14, 0.66, 0.72), ocean, clamp(-d.y * 2.2, 0.0, 1.0));
+          float sun = max(dot(d, normalize(uSunDir)), 0.0);
+          col += vec3(1.0, 0.95, 0.82) * pow(sun, 64.0) * 2.4;
+          gl_FragColor = vec4(col, 1.0);
+        }
+      `,
+    });
+    envScene.add(new THREE.Mesh(skyGeo, skyMat));
+    this.envRT = pmrem.fromScene(envScene, 0.025);
+    this.scene.environment = this.envRT.texture;
+    skyGeo.dispose();
+    skyMat.dispose();
+    pmrem.dispose();
 
     // World modules
     this.environment = createEnvironment();
@@ -283,7 +325,7 @@ export class SurfEngine {
     this.wakeTrail = createWakeTrail();
     this.scene.add(this.wakeTrail.mesh);
 
-    this.surfer = createSurfer(this.boardSkin);
+    this.surfer = createSurfer(this.boardSkin, { detail: 'high' });
     this.scene.add(this.surfer.root);
 
     this.racerPool = createRacerPool(this.scene);
@@ -1974,6 +2016,11 @@ export class SurfEngine {
     this.particles.dispose();
     this.objectFactory.dispose();
     this.audio.dispose();
+    if (this.envRT) {
+      this.scene.environment = null;
+      this.envRT.dispose();
+      this.envRT = null;
+    }
 
     this.renderer.dispose();
     if (this.renderer.domElement.parentNode === this.container) {

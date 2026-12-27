@@ -170,7 +170,7 @@ export function createRacerPool(scene: THREE.Scene): RacerPool {
   for (let i = 0; i < 7; i++) {
     const id = i + 2;
     const color = RACER_COLORS[i + 1];
-    const surfer = createSurfer(OPPONENT_SKINS[i]);
+    const surfer = createSurfer(OPPONENT_SKINS[i], { detail: 'lod' });
     const wake = createWakeTrail();
     const badge = createRacerBadgeSprite(`AI·${SKILL_LABEL.mid}`, SKILL_BADGE_BG.mid);
 
