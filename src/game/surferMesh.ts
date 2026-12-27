@@ -1144,40 +1144,40 @@ export function createSurfer(
       rightElbow.rotation.set(0.38, 0, 0);
     }
 
-    // Paired Left/Right roostertail spray fans with smooth cross-fade (no jump, always outward & trailing)
+    // Paired Left/Right rear roostertail spray fans: visible subtle twin tail fans when cruising, strong directional plumes when carving/snapping
     if (sprayFanR && sprayFanL && sprayMatR && sprayMatL) {
       const snapMag = Math.abs(snapYaw);
-      const targetR =
-        !airborne && (clampedLean > 0.1 || snapYaw < -0.04)
-          ? Math.min(1, Math.max(0, clampedLean) + snapMag * 0.95)
-          : 0;
-      const targetL =
-        !airborne && (clampedLean < -0.1 || snapYaw > 0.04)
-          ? Math.min(1, Math.max(0, -clampedLean) + snapMag * 0.95)
-          : 0;
-      const fadeRate = 1 - Math.exp(-dt * (airborne ? 16 : 9));
+      const cruiseBase = !airborne ? 0.32 : 0;
+      const targetR = !airborne
+        ? Math.min(1, cruiseBase + Math.max(0, clampedLean) * 0.88 + (snapYaw < -0.03 ? snapMag * 1.15 : 0))
+        : 0;
+      const targetL = !airborne
+        ? Math.min(1, cruiseBase + Math.max(0, -clampedLean) * 0.88 + (snapYaw > 0.03 ? snapMag * 1.15 : 0))
+        : 0;
+      const fadeRate = 1 - Math.exp(-dt * (airborne ? 16 : 10));
       sprayStrR += (targetR - sprayStrR) * fadeRate;
       sprayStrL += (targetL - sprayStrL) * fadeRate;
 
       const trailCounterYaw = -snapYaw * 0.45;
+      const flutter = Math.sin(time * 22) * 0.04;
 
       sprayFanR.visible = sprayStrR > 0.02;
       if (sprayFanR.visible) {
         const s = sprayStrR;
-        sprayFanR.position.set(0.42, -0.01 - boardLift * 0.35, 0.05);
-        sprayFanR.rotation.set(0, trailCounterYaw + 0.08, -bankAngle * 0.45);
-        sprayFanR.scale.set(0.68 + s * 0.62, 0.56 + s * 0.48, 0.82 + s * 0.38);
-        sprayMatR.opacity = Math.min(0.72, s * 0.68);
+        sprayFanR.position.set(0.32, -0.01 - boardLift * 0.32, 0.24);
+        sprayFanR.rotation.set(0, trailCounterYaw + 0.06, -bankAngle * 0.42);
+        sprayFanR.scale.set(0.76 + s * 0.92, 0.58 + s * 0.74 + flutter, 0.88 + s * 0.54);
+        sprayMatR.opacity = Math.min(0.9, 0.14 + s * 0.78);
       }
 
       sprayFanL.visible = sprayStrL > 0.02;
       if (sprayFanL.visible) {
         const s = sprayStrL;
-        sprayFanL.position.set(-0.42, -0.01 - boardLift * 0.35, 0.05);
-        sprayFanL.rotation.set(0, trailCounterYaw - 0.08, -bankAngle * 0.45);
+        sprayFanL.position.set(-0.32, -0.01 - boardLift * 0.32, 0.24);
+        sprayFanL.rotation.set(0, trailCounterYaw - 0.06, -bankAngle * 0.42);
         // Mirror ONLY X so spray continues trailing backward (+Z) behind the tail!
-        sprayFanL.scale.set(-(0.68 + s * 0.62), 0.56 + s * 0.48, 0.82 + s * 0.38);
-        sprayMatL.opacity = Math.min(0.72, s * 0.68);
+        sprayFanL.scale.set(-(0.76 + s * 0.92), 0.58 + s * 0.74 - flutter, 0.88 + s * 0.54);
+        sprayMatL.opacity = Math.min(0.9, 0.14 + s * 0.78);
       }
     }
 

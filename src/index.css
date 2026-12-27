@@ -458,6 +458,10 @@ button {
   color: var(--coral-primary);
 }
 
+.trick-toast .pts.neg {
+  color: #dc2626;
+}
+
 /* Bottom HUD */
 .hud-bottom {
   display: flex;

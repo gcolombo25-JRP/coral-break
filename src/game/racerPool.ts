@@ -579,7 +579,8 @@ export function createRacerPool(scene: THREE.Scene): RacerPool {
             r.velY = 0;
             r.airborne = false;
             if (r.airTricksCount > 0) {
-              r.combo = Math.min(12, r.combo + 1);
+              const airComboCap = r.isHuman ? 8 : r.aiSkill === 'pro' ? 8 : r.aiSkill === 'mid' ? 6 : 3;
+              r.combo = Math.min(airComboCap, r.combo + 1);
               r.comboTimer = 4.2;
               r.score += 180 * r.airTricksCount * r.combo;
             }
@@ -593,10 +594,10 @@ export function createRacerPool(scene: THREE.Scene): RacerPool {
 
         // Barrel scoring
         r.inBarrel = isSurferInBarrel(r.u, r.airOffset, r.relZ, waveParams);
-        const comboCap = r.isHuman ? 12 : r.aiSkill === 'pro' ? 12 : r.aiSkill === 'mid' ? 6 : 3;
+        const comboCap = r.isHuman ? 8 : r.aiSkill === 'pro' ? 8 : r.aiSkill === 'mid' ? 6 : 3;
         if (r.inBarrel) {
           r.barrelProgress = Math.min(1, r.barrelProgress + dt * 0.42);
-          const barrelRate = r.isHuman ? 135 : r.aiSkill === 'pro' ? 135 : r.aiSkill === 'mid' ? 90 : 50;
+          const barrelRate = r.isHuman ? 140 : r.aiSkill === 'pro' ? 140 : r.aiSkill === 'mid' ? 95 : 55;
           r.barrelScoreAcc += dt * barrelRate;
           r.comboTimer = Math.max(r.comboTimer, 3.5);
           if (r.barrelScoreAcc >= 25) {
@@ -606,9 +607,11 @@ export function createRacerPool(scene: THREE.Scene): RacerPool {
           }
         } else if (r.wasInBarrel) {
           if (r.barrelProgress >= 0.5) {
+            const isDeepBarrel = r.barrelProgress >= 0.85;
             r.combo = Math.min(comboCap, r.combo + (r.aiSkill === 'low' ? 1 : 2));
             r.comboTimer = 4.5;
-            r.score += (r.aiSkill === 'low' ? 180 : 350) * r.combo;
+            const baseClear = r.aiSkill === 'low' ? (isDeepBarrel ? 300 : 180) : isDeepBarrel ? 600 : 350;
+            r.score += baseClear * r.combo;
           }
           r.barrelProgress = 0;
           r.barrelScoreAcc = 0;
@@ -621,8 +624,11 @@ export function createRacerPool(scene: THREE.Scene): RacerPool {
         }
         if (r.invulnTimer > 0) r.invulnTimer = Math.max(0, r.invulnTimer - dt);
 
-        // Passive score matching distance trickle + entity collisions (shared entities, per-racer hit guard!)
-        r.score += Math.round(r.speed * dt * (r.isHuman ? 0.5 : r.aiSkill === 'pro' ? 0.85 : r.aiSkill === 'mid' ? 0.5 : 0.25));
+        // Passive score strictly for AI bots (fractional accumulation avoids 60fps rounding to 0); human racers must actively ride
+        if (!r.isHuman) {
+          const trickleRate = r.aiSkill === 'pro' ? 0.7 : r.aiSkill === 'mid' ? 0.45 : 0.25;
+          r.score += r.speed * dt * trickleRate;
+        }
 
         for (let j = 0; j < entities.length; j++) {
           const e = entities[j];
@@ -644,6 +650,7 @@ export function createRacerPool(scene: THREE.Scene): RacerPool {
           } else if (r.invulnTimer <= 0 && r.lastHitEntityId !== e.id) {
             r.lastHitEntityId = e.id;
             r.lives -= 1;
+            r.score = Math.max(0, r.score - 150);
             r.combo = 1;
             r.comboTimer = 0;
             r.invulnTimer = 2.0;

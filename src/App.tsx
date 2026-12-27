@@ -554,8 +554,11 @@ export function App() {
               <div className="trick-toast" key={hud.trickToast.id}>
                 <Sparkles size={16} color="#ff8c42" />
                 <span>{hud.trickToast.label}</span>
-                {hud.trickToast.points > 0 && (
-                  <span className="pts">+{hud.trickToast.points.toLocaleString()}</span>
+                {hud.trickToast.points !== 0 && (
+                  <span className={`pts ${hud.trickToast.points < 0 ? 'neg' : ''}`}>
+                    {hud.trickToast.points > 0 ? '+' : ''}
+                    {hud.trickToast.points.toLocaleString()}
+                  </span>
                 )}
               </div>
             )}

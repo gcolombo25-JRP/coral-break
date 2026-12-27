@@ -43,7 +43,7 @@ export interface ParticleSystem {
   dispose: () => void;
 }
 
-const MAX_PARTICLES = 460;
+const MAX_PARTICLES = 640;
 
 export function createParticleSystem(): ParticleSystem {
   const particles: Particle[] = [];

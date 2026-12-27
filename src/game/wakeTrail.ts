@@ -16,7 +16,7 @@ export interface WakeTrailVisuals {
   dispose: () => void;
 }
 
-const TRAIL_POINTS = 30;
+const TRAIL_POINTS = 18;
 
 interface TrailSample {
   u: number;
@@ -32,7 +32,7 @@ interface TrailSample {
 export function createWakeTrail(): WakeTrailVisuals {
   const samples: TrailSample[] = [];
   for (let i = 0; i < TRAIL_POINTS; i++) {
-    samples.push({ u: 0.34, z: i * 0.65, width: 0.25, alpha: 0 });
+    samples.push({ u: 0.34, z: i * 0.28, width: 0.22, alpha: 0 });
   }
 
   const vertCount = TRAIL_POINTS * 2;
@@ -90,9 +90,11 @@ export function createWakeTrail(): WakeTrailVisuals {
         float ribbon = smoothstep(0.0, 0.35, edge);
         // Stronger white rails along the edges like real surfboard carving spray
         float centerDip = mix(0.62, 1.0, smoothstep(0.1, 0.85, abs(vUv.x * 2.0 - 1.0)));
-        float alpha = vAlpha * ribbon * centerDip * (1.0 - vUv.y * 0.92);
+        // Short, crisp tail fade so the wake hugs behind the board instead of stretching across the frame
+        float tailFade = pow(max(0.0, 1.0 - vUv.y), 1.6);
+        float alpha = vAlpha * ribbon * centerDip * tailFade;
         vec3 col = mix(vec3(0.76, 0.98, 0.99), vec3(1.0, 1.0, 1.0), edge);
-        gl_FragColor = vec4(col, alpha * 0.82);
+        gl_FragColor = vec4(col, alpha * 0.86);
       }
     `,
   });
@@ -110,8 +112,8 @@ export function createWakeTrail(): WakeTrailVisuals {
   function reset() {
     for (let i = 0; i < TRAIL_POINTS; i++) {
       samples[i].u = 0.34;
-      samples[i].z = i * 0.5;
-      samples[i].width = 0.25;
+      samples[i].z = i * 0.28;
+      samples[i].width = 0.22;
       samples[i].alpha = 0;
     }
     alphas.fill(0);
@@ -135,10 +137,10 @@ export function createWakeTrail(): WakeTrailVisuals {
     waveParams: WaveEvalParams;
     baseZ?: number;
   }) {
-    // Advance existing trail points backward with the moving water
-    const dz = speed * dt;
-    const dw = dt * 1.45;
-    const da = dt * 1.15;
+    // Advance existing trail points backward with faster decay for a crisp, shorter wake
+    const dz = speed * dt * 0.72;
+    const dw = dt * 1.1;
+    const da = dt * 3.1;
     for (let i = 0; i < TRAIL_POINTS; i++) {
       const s = samples[i];
       s.z += dz;
@@ -148,19 +150,19 @@ export function createWakeTrail(): WakeTrailVisuals {
 
     // Recycle tail TrailSample object in-place (zero GC allocation!)
     pushTimer += dt;
-    if (pushTimer >= 0.025) {
+    if (pushTimer >= 0.02) {
       pushTimer = 0;
       const recycled = samples.pop()!;
       recycled.u = u;
-      recycled.z = baseZ + 0.75;
-      recycled.width = 0.36 + Math.abs(lean) * 0.42;
-      recycled.alpha = airborne ? 0 : 0.95;
+      recycled.z = baseZ + 0.65;
+      recycled.width = 0.42 + Math.abs(lean) * 0.48;
+      recycled.alpha = airborne ? 0 : 0.96;
       samples.unshift(recycled);
     } else if (!airborne) {
       const head = samples[0];
       head.u = u;
-      head.z = baseZ + 0.75;
-      head.alpha = 0.95;
+      head.z = baseZ + 0.65;
+      head.alpha = 0.96;
     }
 
     let anyVisible = false;
