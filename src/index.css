@@ -863,6 +863,31 @@ button {
   font-size: 14px;
 }
 
+.touch-btn.gyro-zero-btn {
+  width: 46px;
+  height: 46px;
+  font-size: 11px;
+  letter-spacing: -0.02em;
+  background: rgba(236, 253, 245, 0.85);
+  border-color: rgba(16, 185, 129, 0.55);
+  color: #047857;
+}
+
+.touch-btn.gyro-zero-btn.zeroed {
+  background: #10b981;
+  border-color: #059669;
+  color: #fff;
+}
+
+.local-gyro-btn.off {
+  opacity: 0.72;
+}
+
+.local-gyro-btn:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
+}
+
 @media (max-width: 820px), (pointer: coarse) {
   .key-hint-bar {
     display: none;
@@ -2265,6 +2290,14 @@ body.phone-ctrl-active {
     width: 58px;
     height: 58px;
     font-size: 13px;
+  }
+  .touch-btn.gyro-zero-btn {
+    width: 42px;
+    height: 42px;
+    font-size: 10px;
+  }
+  .touch-controls {
+    display: flex;
   }
   .key-hint-bar,
   .virtual-phone-panel,

@@ -45,6 +45,12 @@ import {
 } from './waveMath';
 import type { RemoteSlotInputProvider } from '../input/RemoteHub';
 import type { VirtualPhoneInputProvider } from '../input/VirtualPhoneInputProvider';
+import type { LocalGyroInputProvider } from '../input/LocalGyroInputProvider';
+import {
+  loadCalibration,
+  type ControllerCalibration,
+  type ControllerInput,
+} from '../input/IControllerInputProvider';
 import { createRacerPool, type RacerPool } from './racerPool';
 
 type HudListener = (state: GameHudState) => void;
@@ -178,6 +184,9 @@ export class SurfEngine {
   private touchInput = { left: false, right: false, crouch: false, pump: false };
   private remoteProvider: RemoteSlotInputProvider | null = null;
   private virtualProvider: VirtualPhoneInputProvider | null = null;
+  private localGyroProvider: LocalGyroInputProvider | null = null;
+  private localGyroEnabled = false;
+  private localGyroCal: ControllerCalibration = loadCalibration();
   private remotePumpBoost = 0;
   private remoteSpinCooldown = 0;
 
@@ -627,6 +636,19 @@ export class SurfEngine {
     this.virtualProvider = provider;
   }
 
+  public attachLocalGyroProvider(provider: LocalGyroInputProvider | null): void {
+    this.localGyroProvider = provider;
+    if (provider) this.localGyroCal = loadCalibration();
+  }
+
+  public setLocalGyroEnabled(enabled: boolean): void {
+    this.localGyroEnabled = enabled;
+  }
+
+  public refreshLocalGyroCalibration(): void {
+    this.localGyroCal = loadCalibration();
+  }
+
   public setOnRemoteStart(cb: (() => void) | null): void {
     this.onRemoteStartCb = cb;
   }
@@ -714,6 +736,10 @@ export class SurfEngine {
 
   private handleWindowBlur = (): void => {
     this.keys.clear();
+    this.touchInput.left = false;
+    this.touchInput.right = false;
+    this.touchInput.crouch = false;
+    this.touchInput.pump = false;
   };
 
   private handleResize = (): void => {
@@ -1238,11 +1264,13 @@ export class SurfEngine {
 
     const activeSet = WAVE_SETS[Math.min(this.waveSet - 1, WAVE_SETS.length - 1)];
 
-    // 2. Controls & Surfer cross-wave movement (keyboard + touch + optional phone gyro remote)
+    // 2. Controls & Surfer cross-wave movement (keyboard + touch + phone gyro remote / local mobile gyro)
     const left = this.keys.has('ArrowLeft') || this.keys.has('KeyA') || this.touchInput.left;
     const right = this.keys.has('ArrowRight') || this.keys.has('KeyD') || this.touchInput.right;
     const keyPump = this.keys.has('ArrowUp') || this.keys.has('KeyW') || this.touchInput.pump;
     const keyStall = this.keys.has('ArrowDown') || this.keys.has('KeyS') || this.touchInput.crouch;
+    const hasSteerButton = left || right;
+    const hasPitchButton = keyPump || keyStall;
 
     let remoteRoll = 0;
     let remotePitch = 0;
@@ -1262,8 +1290,19 @@ export class SurfEngine {
         ? this.virtualProvider
         : null;
 
+    let rIn: ControllerInput | null = null;
     if (activeController) {
-      const rIn = activeController.sample();
+      rIn = activeController.sample();
+    } else if (
+      isRiding &&
+      this.localGyroEnabled &&
+      this.localGyroProvider &&
+      this.localGyroProvider.hasGyroSignal()
+    ) {
+      rIn = this.localGyroProvider.sample(this.lastTimestamp / 1000, this.localGyroCal);
+    }
+
+    if (rIn) {
       if (isRiding) {
         remoteRoll = THREE.MathUtils.clamp(rIn.rollNormalized, -1, 1);
         remotePitch = THREE.MathUtils.clamp(rIn.pitchNormalized, -1, 1);
@@ -1277,8 +1316,13 @@ export class SurfEngine {
           else this.performAirFlip();
         }
 
-        // Sharp mid-air roll triggers 360/720 spin
-        if (this.airborne && this.remoteSpinCooldown <= 0 && Math.abs(remoteRoll) > 0.72) {
+        // Sharp mid-air roll triggers 360/720 spin (buttons take priority when held)
+        if (
+          this.airborne &&
+          !hasSteerButton &&
+          this.remoteSpinCooldown <= 0 &&
+          Math.abs(remoteRoll) > 0.72
+        ) {
           this.performAirSpin(remoteRoll > 0 ? 1 : -1);
           this.remoteSpinCooldown = 0.55;
         }
@@ -1290,7 +1334,7 @@ export class SurfEngine {
           this.waveCatchPressure = Math.max(0, this.waveCatchPressure - 0.16);
           this.waveFadeAmount = Math.max(0, this.waveFadeAmount - 0.22);
         }
-      } else if (rIn.actionTriggered) {
+      } else if (activeController && rIn.actionTriggered) {
         if (
           this.phase === 'title' ||
           (this.phase === 'gameover' && this.gameoverRestartLock <= 0)
@@ -1305,8 +1349,9 @@ export class SurfEngine {
     if (this.remoteSpinCooldown > 0) this.remoteSpinCooldown -= dt;
     if (this.remotePumpBoost > 0) this.remotePumpBoost = Math.max(0, this.remotePumpBoost - dt * 1.35);
 
-    const pump = keyPump || remotePumpHeld || remotePitch > 0.32 || this.remotePumpBoost > 0.2;
-    const stall = keyStall || remotePitch < -0.42;
+    const pump =
+      keyPump || remotePumpHeld || (!keyStall && remotePitch > 0.32) || this.remotePumpBoost > 0.2;
+    const stall = keyStall || (!keyPump && remotePitch < -0.42);
 
     // Sample current slope, surge & collapsing whitewater soup from the single-source wave math
     const preParams = this.getWaveParams();
@@ -1328,7 +1373,8 @@ export class SurfEngine {
       this.speed = 18 + this.swellBoost * 2.5;
     } else if (isRiding) {
       const keySteer = (right ? 1 : 0) - (left ? 1 : 0);
-      const steer = THREE.MathUtils.clamp(keySteer + remoteRoll, -1, 1);
+      // Button input strictly takes priority over gyro tilt when pressed
+      const steer = hasSteerButton ? keySteer : THREE.MathUtils.clamp(remoteRoll, -1, 1);
 
       if (this.snapCooldown > 0) this.snapCooldown = Math.max(0, this.snapCooldown - dt);
       if (this.lastStrongDirTimer > 0) this.lastStrongDirTimer = Math.max(0, this.lastStrongDirTimer - dt);
@@ -1373,7 +1419,7 @@ export class SurfEngine {
       const soupDrag = this.inWhitewater ? -this.whitewaterAmount * 6.8 : 0;
       const surgePush = surgeHere * 3.8 + this.swellBoost * BIG_SWELL_SPEED_BOOST;
       const barrelTuckBoost = remoteCrouch && this.inBarrel ? 3.0 : 0;
-      const pitchSpeedDelta = remotePitch * 4.4;
+      const pitchSpeedDelta = hasPitchButton ? 0 : remotePitch * 4.4;
       const pumpPulseBonus = this.remotePumpBoost * 4.2;
       const rawTarget =
         activeSet.baseSpeed +

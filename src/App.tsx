@@ -26,8 +26,13 @@ import { CalibrationWizard } from './components/CalibrationWizard';
 import { RemotePairingModal } from './components/RemotePairingModal';
 import { VirtualPhonePanel } from './components/VirtualPhonePanel';
 import { SurfRemoteHub, type RemoteHubStatus } from './input/RemoteHub';
+import { LocalGyroInputProvider } from './input/LocalGyroInputProvider';
 import { VirtualPhoneInputProvider } from './input/VirtualPhoneInputProvider';
-import type { RemoteHostEvent, RemoteTransportMode } from './input/IControllerInputProvider';
+import type {
+  GyroPermissionState,
+  RemoteHostEvent,
+  RemoteTransportMode,
+} from './input/IControllerInputProvider';
 import type { GameHudState } from './types/game';
 
 function isTouchMobile(): boolean {
@@ -124,9 +129,23 @@ export function App() {
   const [calTargetSlot, setCalTargetSlot] = useState(1);
   const [showVirtualPhone, setShowVirtualPhone] = useState(true);
   const [dismissPortraitHint, setDismissPortraitHint] = useState(false);
+  const [isMobile, setIsMobile] = useState(() => isTouchMobile());
   const [isMobilePortrait, setIsMobilePortrait] = useState(() =>
     isTouchMobile() ? window.innerHeight > window.innerWidth * 1.05 : false
   );
+  const [localGyroProvider] = useState(() => new LocalGyroInputProvider());
+  const [localGyroEnabled, setLocalGyroEnabled] = useState(() => isTouchMobile());
+  const [localGyroPermission, setLocalGyroPermission] = useState<GyroPermissionState>(() => {
+    if (typeof window === 'undefined' || !('DeviceOrientationEvent' in window)) {
+      return 'unsupported';
+    }
+    const DOE = window.DeviceOrientationEvent as typeof DeviceOrientationEvent & {
+      requestPermission?: () => Promise<'granted' | 'denied'>;
+    };
+    return typeof DOE.requestPermission === 'function' ? 'unknown' : 'granted';
+  });
+  const [localGyroZeroFlash, setLocalGyroZeroFlash] = useState(false);
+  const localGyroZeroTimerRef = useRef<number | null>(null);
   const [virtualProvider] = useState(() => new VirtualPhoneInputProvider());
   const [remoteStatus, setRemoteStatus] = useState<RemoteHubStatus>({
     pin: '----',
@@ -140,10 +159,10 @@ export function App() {
 
   useEffect(() => {
     const updatePortrait = () => {
-      setIsMobilePortrait(
-        isTouchMobile() ? window.innerHeight > window.innerWidth * 1.05 : false
-      );
-      if (isTouchMobile()) window.scrollTo(0, 1);
+      const mobile = isTouchMobile();
+      setIsMobile(mobile);
+      setIsMobilePortrait(mobile ? window.innerHeight > window.innerWidth * 1.05 : false);
+      if (mobile) window.scrollTo(0, 1);
     };
     updatePortrait();
     window.addEventListener('resize', updatePortrait);
@@ -151,6 +170,14 @@ export function App() {
     return () => {
       window.removeEventListener('resize', updatePortrait);
       window.removeEventListener('orientationchange', updatePortrait);
+    };
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      if (localGyroZeroTimerRef.current !== null) {
+        window.clearTimeout(localGyroZeroTimerRef.current);
+      }
     };
   }, []);
 
@@ -171,6 +198,20 @@ export function App() {
     engine.attachRemoteProvider(hub.slots[0]);
     engine.attachRemoteSlots(hub.slots);
     engine.attachVirtualProvider(virtualProvider);
+    engine.attachLocalGyroProvider(localGyroProvider);
+    engine.setLocalGyroEnabled(isTouchMobile());
+
+    // On Android Chrome / non-iOS mobile browsers, start listening immediately (no permission dialog)
+    const DOE =
+      typeof window !== 'undefined' && 'DeviceOrientationEvent' in window
+        ? (window.DeviceOrientationEvent as typeof DeviceOrientationEvent & {
+            requestPermission?: () => Promise<'granted' | 'denied'>;
+          })
+        : null;
+    if (isTouchMobile() && DOE && typeof DOE.requestPermission !== 'function') {
+      localGyroProvider.startListening();
+    }
+
     engine.setOnRemoteStart(() => {
       setScoreStatus('idle');
       engine.startGame();
@@ -179,16 +220,22 @@ export function App() {
     return () => {
       unsubscribe();
       unsubRoom();
+      localGyroProvider.stopListening();
       engine.setOnRemoteStart(null);
       engine.attachRemoteProvider(null);
       engine.attachRemoteSlots([]);
       engine.attachVirtualProvider(null);
+      engine.attachLocalGyroProvider(null);
       hub.dispose();
       remoteHubRef.current = null;
       engine.dispose();
       engineRef.current = null;
     };
-  }, [virtualProvider]);
+  }, [localGyroProvider, virtualProvider]);
+
+  useEffect(() => {
+    engineRef.current?.setLocalGyroEnabled(localGyroEnabled);
+  }, [localGyroEnabled]);
 
   // Keep connected phone controllers in sync with phase, totalRacers, and their live rank
   useEffect(() => {
@@ -248,10 +295,50 @@ export function App() {
   };
 
   const handleStart = () => {
+    // Trigger iOS Safari gyro permission synchronously inside user gesture before any await
+    if (isTouchMobile() && localGyroEnabled) {
+      if (localGyroPermission !== 'granted' && localGyroPermission !== 'unsupported') {
+        void localGyroProvider.requestPermissionAndStart().then((res) => {
+          setLocalGyroPermission(res);
+          if (res === 'granted') engineRef.current?.refreshLocalGyroCalibration();
+        });
+      } else if (localGyroPermission === 'granted') {
+        localGyroProvider.calibrateZero();
+      }
+      engineRef.current?.refreshLocalGyroCalibration();
+    }
     void requestMobileFullscreenAndLandscape();
     setScoreStatus('idle');
     engineRef.current?.startGame();
   };
+  const handleToggleLocalGyro = () => {
+    if (!localGyroEnabled || (localGyroPermission !== 'granted' && localGyroPermission !== 'unsupported')) {
+      setLocalGyroEnabled(true);
+      void localGyroProvider.requestPermissionAndStart().then((res) => {
+        setLocalGyroPermission(res);
+        if (res === 'granted') engineRef.current?.refreshLocalGyroCalibration();
+      });
+    } else {
+      setLocalGyroEnabled(false);
+    }
+  };
+  const handleZeroLocalGyro = () => {
+    localGyroProvider.calibrateZero();
+    engineRef.current?.refreshLocalGyroCalibration();
+    navigator.vibrate?.([16, 35, 16]);
+    setLocalGyroZeroFlash(true);
+    if (localGyroZeroTimerRef.current !== null) {
+      window.clearTimeout(localGyroZeroTimerRef.current);
+    }
+    localGyroZeroTimerRef.current = window.setTimeout(() => {
+      setLocalGyroZeroFlash(false);
+    }, 900);
+  };
+  const localGyroActive =
+    isMobile &&
+    localGyroEnabled &&
+    localGyroPermission !== 'unsupported' &&
+    localGyroPermission !== 'denied';
   const handleStartPractice = (slot?: number) => {
     const target = slot ?? remoteStatus.slots[0] ?? 1;
     setCalTargetSlot(target);
@@ -361,6 +448,31 @@ export function App() {
                     />
                   ))}
                 </div>
+
+                {isMobile && (
+                  <button
+                    id="btn-local-gyro"
+                    className={`icon-btn remote-icon-btn local-gyro-btn ${
+                      localGyroActive ? 'connected' : 'off'
+                    }`}
+                    onClick={handleToggleLocalGyro}
+                    disabled={localGyroPermission === 'unsupported'}
+                    title={
+                      localGyroPermission === 'unsupported'
+                        ? '자이로 센서 미지원 (터치 버튼 사용)'
+                        : localGyroActive
+                        ? '자이로 조종 ON (버튼 입력 우선) · 눌러서 끄기'
+                        : '자이로 조종 켜기'
+                    }
+                    aria-label="자이로 조종 토글"
+                    aria-pressed={localGyroActive}
+                  >
+                    <Compass size={18} />
+                    {localGyroActive && localGyroPermission === 'granted' && (
+                      <span className="remote-dot" />
+                    )}
+                  </button>
+                )}
 
                 <button
                   id="btn-remote"
@@ -480,6 +592,7 @@ export function App() {
                 onPointerDown={() => engineRef.current?.setTouchControl('left', true)}
                 onPointerUp={() => engineRef.current?.setTouchControl('left', false)}
                 onPointerLeave={() => engineRef.current?.setTouchControl('left', false)}
+                onPointerCancel={() => engineRef.current?.setTouchControl('left', false)}
               >
                 <ChevronLeft size={26} />
               </button>
@@ -489,12 +602,23 @@ export function App() {
                 onPointerDown={() => engineRef.current?.setTouchControl('right', true)}
                 onPointerUp={() => engineRef.current?.setTouchControl('right', false)}
                 onPointerLeave={() => engineRef.current?.setTouchControl('right', false)}
+                onPointerCancel={() => engineRef.current?.setTouchControl('right', false)}
               >
                 <ChevronRight size={26} />
               </button>
             </div>
 
             <div className="touch-controls">
+              {localGyroActive && (
+                <button
+                  id="btn-local-gyro-zero"
+                  className={`touch-btn gyro-zero-btn ${localGyroZeroFlash ? 'zeroed' : ''}`}
+                  aria-label="자이로 영점 보정"
+                  onClick={handleZeroLocalGyro}
+                >
+                  {localGyroZeroFlash ? '완료' : '영점'}
+                </button>
+              )}
               <button
                 className="touch-btn jump-btn"
                 aria-label="점프"
