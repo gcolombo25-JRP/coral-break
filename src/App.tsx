@@ -573,7 +573,7 @@ export function App() {
                   <kbd className="kbd">→</kbd> 카빙 / 스핀
                 </span>
                 <span className="key-item">
-                  <kbd className="kbd">Shift</kbd> 급변침
+                  <kbd className="kbd">Shift</kbd> / 더블탭 급변침
                 </span>
                 <span className="key-item">
                   <kbd className="kbd">↓</kbd> 웅크리기

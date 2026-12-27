@@ -198,6 +198,8 @@ export class SurfEngine {
   private remoteSpinCooldown = 0;
   private hasManualControl = false;
   private inputIdleTimer = 0;
+  private lastSteerSide: -1 | 0 | 1 = 0;
+  private prevHasSteerButton = false;
 
   // Scratch objects & vectors to avoid per-frame GC allocations
   private _waveParams: WaveEvalParams = {
@@ -490,6 +492,8 @@ export class SurfEngine {
     this.racerPool.reset(this.totalRacers);
     this.hasManualControl = false;
     this.inputIdleTimer = 0;
+    this.lastSteerSide = 0;
+    this.prevHasSteerButton = false;
     this.wakeTrail.reset();
     this.emitHud();
   }
@@ -627,6 +631,9 @@ export class SurfEngine {
 
   public setTouchControl(control: 'left' | 'right' | 'crouch' | 'pump', active: boolean): void {
     this.touchInput[control] = active;
+    if (active && (control === 'left' || control === 'right')) {
+      this.lastSteerSide = control === 'left' ? -1 : 1;
+    }
   }
 
   public triggerJump(): void {
@@ -703,12 +710,12 @@ export class SurfEngine {
     }
 
     if (code === 'KeyC') {
-      this.cycleCameraMode();
+      if (!e.repeat) this.cycleCameraMode();
       return;
     }
 
     if (code === 'KeyM') {
-      this.toggleMute();
+      if (!e.repeat) this.toggleMute();
       return;
     }
 
@@ -717,7 +724,11 @@ export class SurfEngine {
       return;
     }
 
-    if (this.phase === 'gameover' && (code === 'Space' || code === 'Enter')) {
+    if (
+      this.phase === 'gameover' &&
+      this.gameoverRestartLock <= 0 &&
+      (code === 'Space' || code === 'Enter')
+    ) {
       this.startGame();
       return;
     }
@@ -739,8 +750,9 @@ export class SurfEngine {
     ) {
       const side = code === 'ArrowLeft' || code === 'KeyA' ? 'left' : 'right';
       const dir: -1 | 1 = side === 'left' ? -1 : 1;
+      this.lastSteerSide = dir;
       const now = this.elapsedTime;
-      const isDoubleTap = this.lastTapKey === side && now - this.lastTapTime <= 0.28;
+      const isDoubleTap = this.lastTapKey === side && now - this.lastTapTime <= 0.32;
       this.lastTapKey = side;
       this.lastTapTime = now;
       if (e.shiftKey || isDoubleTap) {
@@ -759,6 +771,7 @@ export class SurfEngine {
     this.touchInput.right = false;
     this.touchInput.crouch = false;
     this.touchInput.pump = false;
+    this.lastSteerSide = 0;
   };
 
   private handleResize = (): void => {
@@ -1452,7 +1465,8 @@ export class SurfEngine {
       this.crouch = THREE.MathUtils.lerp(this.crouch, 0.2 + Math.sin(this.elapsedTime * 1.1) * 0.1, dt * 4);
       this.speed = 18 + this.swellBoost * 2.5;
     } else if (isRiding) {
-      const keySteer = (right ? 1 : 0) - (left ? 1 : 0);
+      const keySteer =
+        left && right ? this.lastSteerSide : (right ? 1 : 0) - (left ? 1 : 0);
       // Button input strictly takes priority over gyro tilt when pressed
       const steer = hasSteerButton ? keySteer : THREE.MathUtils.clamp(remoteRoll, -1, 1);
 
@@ -1479,8 +1493,12 @@ export class SurfEngine {
       if (this.lastStrongDirTimer > 0) this.lastStrongDirTimer = Math.max(0, this.lastStrongDirTimer - dt);
       else this.lastStrongDir = 0;
 
-      // Rapid reversal from strong carve triggers Top-Turn Snap (+u -> -u) or Bottom-Turn Re-entry (-u -> +u)
-      if (!this.airborne && this.snapCooldown <= 0) {
+      // Rapid reversal auto-snap applies strictly to analog gyro/remote input.
+      // Keyboard/touch buttons use explicit Shift or double-tap; releasing a button never triggers a snap.
+      if (hasSteerButton || this.prevHasSteerButton) {
+        this.lastStrongDir = 0;
+        this.lastStrongDirTimer = 0;
+      } else if (!this.airborne && this.snapCooldown <= 0) {
         if (this.lastStrongDir !== 0 && this.lastStrongDirTimer > 0 && steer * this.lastStrongDir < -0.52) {
           this.performCutbackSnap(steer > 0 ? 1 : -1);
           this.lastStrongDir = 0;
@@ -1490,6 +1508,7 @@ export class SurfEngine {
           this.lastStrongDirTimer = 0.45;
         }
       }
+      this.prevHasSteerButton = hasSteerButton;
 
       const accelU = this.airborne ? 0.55 : 2.25;
       this.surferVelU += steer * accelU * dt;

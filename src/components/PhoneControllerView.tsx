@@ -70,6 +70,12 @@ export function PhoneControllerView({ pin, initialMode = 'auto' }: PhoneControll
   const crouchRef = useRef(false);
   const pumpHoldRef = useRef(false);
   const pendingActionRef = useRef(false);
+  const pendingCadenceRef = useRef({
+    pulse: 0,
+    quality: 0,
+    isWaggle: false,
+    lastIntervalSec: 0,
+  });
   const fallbackCarveRef = useRef(0);
   const playerIdRef = useRef(1);
   const lastSendMsRef = useRef(0);
@@ -414,11 +420,20 @@ export function PhoneControllerView({ pin, initialMode = 'auto' }: PhoneControll
 
       if (sample.cadence.pulse > 0) {
         pumpFlashRef.current = 0.45;
+        if (sample.cadence.pulse >= pendingCadenceRef.current.pulse) {
+          pendingCadenceRef.current.pulse = sample.cadence.pulse;
+          pendingCadenceRef.current.quality = sample.cadence.quality;
+          pendingCadenceRef.current.isWaggle = sample.cadence.isWaggle;
+          pendingCadenceRef.current.lastIntervalSec = sample.cadence.lastIntervalSec;
+        }
+      } else if (sample.cadence.isWaggle) {
+        pendingCadenceRef.current.isWaggle = true;
       }
 
       if (nowMs - lastSendMsRef.current >= SEND_INTERVAL_MS) {
         lastSendMsRef.current = nowMs;
         const useFallback = !sample.hasGyroSignal && Math.abs(fallbackCarveRef.current) > 0.01;
+        const latched = pendingCadenceRef.current;
         const pkt: RemoteSensorPacket = {
           type: 'sensor',
           playerId: playerIdRef.current,
@@ -433,7 +448,12 @@ export function PhoneControllerView({ pin, initialMode = 'auto' }: PhoneControll
           crouchHeld: crouchRef.current,
           pumpHeld: pumpHoldRef.current,
           actionTriggered: pendingActionRef.current,
-          cadence: { ...sample.cadence },
+          cadence: {
+            pulse: latched.pulse,
+            quality: latched.quality,
+            isWaggle: latched.isWaggle || sample.cadence.isWaggle,
+            lastIntervalSec: latched.lastIntervalSec || sample.cadence.lastIntervalSec,
+          },
           hasGyroSignal: sample.hasGyroSignal || useFallback,
           ts: Date.now(),
         };
@@ -452,6 +472,9 @@ export function PhoneControllerView({ pin, initialMode = 'auto' }: PhoneControll
 
         if (sent) {
           pendingActionRef.current = false;
+          latched.pulse = 0;
+          latched.quality = 0;
+          latched.isWaggle = false;
           txCountRef.current += 1;
         }
       }

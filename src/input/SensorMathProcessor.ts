@@ -47,6 +47,7 @@ export class SensorMathProcessor {
   private filteredRollDeg = 0;
   private filteredPitchDeg = 0;
   private filteredYawDeg = 0;
+  private unwrappedYawDeg = 0;
   private prevRawYawDeg = 0;
   private prevYawInitialized = false;
 
@@ -95,6 +96,7 @@ export class SensorMathProcessor {
     this.filteredRollDeg = 0;
     this.filteredPitchDeg = 0;
     this.filteredYawDeg = 0;
+    this.unwrappedYawDeg = 0;
     this.prevYawInitialized = false;
     this.swingExtremeDeg = 0;
     this.swingDir = 0;
@@ -134,11 +136,12 @@ export class SensorMathProcessor {
     // Lock which screen axis projects horizontally so yaw never flips mid-ride
     this.yawUseBackAxis = Math.abs(this._up.y) >= 0.7;
     const h = this.yawUseBackAxis ? this._back : this._up;
-    this.refHeadingDeg = Math.atan2(-h.x, -h.z) * RAD2DEG;
+    this.refHeadingDeg = Math.atan2(h.x, -h.z) * RAD2DEG;
     this.hasZero = true;
     this.filteredRollDeg = 0;
     this.filteredPitchDeg = 0;
     this.filteredYawDeg = 0;
+    this.unwrappedYawDeg = 0;
     this.prevYawInitialized = false;
     this.swingExtremeDeg = 0;
     this.swingDir = 0;
@@ -195,15 +198,16 @@ export class SensorMathProcessor {
     this._back.set(0, 0, -1).applyQuaternion(this._qWorld);
     const h = this.yawUseBackAxis ? this._back : this._up;
     const horizMag = Math.hypot(h.x, h.z);
-    let rawYawDeg = this.filteredYawDeg;
+    let rawYawDeg = this.unwrappedYawDeg;
     if (horizMag > 0.18) {
-      const headingDeg = Math.atan2(-h.x, -h.z) * RAD2DEG;
+      const headingDeg = Math.atan2(h.x, -h.z) * RAD2DEG;
       rawYawDeg = wrapDeg180(headingDeg - this.refHeadingDeg) * (cal.invertYaw ? -1 : 1);
     }
 
-    // Spike clamping with shortest-angle wrap (±180 -> ±24)
+    // Unwrap ±180° discontinuity with spike clamping, then low-pass filter toward the unwrapped angle
     if (!this.prevYawInitialized) {
       this.prevRawYawDeg = rawYawDeg;
+      this.unwrappedYawDeg = rawYawDeg;
       this.filteredYawDeg = rawYawDeg;
       this.prevYawInitialized = true;
     }
@@ -213,10 +217,11 @@ export class SensorMathProcessor {
       SPIKE_CLAMP_DEG
     );
     this.prevRawYawDeg = rawYawDeg;
+    this.unwrappedYawDeg += yawDiff;
 
     this.filteredRollDeg += (rawRollDeg - this.filteredRollDeg) * FILTER_ALPHA;
     this.filteredPitchDeg += (rawPitchDeg - this.filteredPitchDeg) * FILTER_ALPHA;
-    this.filteredYawDeg += yawDiff * FILTER_ALPHA;
+    this.filteredYawDeg += (this.unwrappedYawDeg - this.filteredYawDeg) * FILTER_ALPHA;
 
     // 3) Deadzone & sensitivity normalization
     const rollNorm = applyDeadzone(
