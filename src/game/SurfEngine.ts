@@ -207,6 +207,10 @@ export class SurfEngine {
   private _entityNormal = new THREE.Vector3();
   private _buoyNose = new THREE.Vector3();
   private _buoyTail = new THREE.Vector3();
+  private _buoyRailL = new THREE.Vector3();
+  private _buoyRailR = new THREE.Vector3();
+  private _snapSprayPos = new THREE.Vector3();
+  private _ambientSprayPos = new THREE.Vector3();
   private _surfSample: WaveSampleOut = {
     pos: new THREE.Vector3(),
     normal: new THREE.Vector3(0, 1, 0),
@@ -864,30 +868,55 @@ export class SurfEngine {
     this.waveFadeAmount = Math.max(0, this.waveFadeAmount - 0.28);
 
     const wp = this.getWaveParams();
-    sampleWavePoint(this.surferU, 0, wp, this._wavePos);
+    // Emit directional rooster-tail arc along the carving rail (mid -> tail) outward & trailing back
+    const arcOffsetsZ = [-0.25, 0.45, 1.15];
+    const arcOffsetsU = [dir * 0.015, dir * 0.024, dir * 0.012];
+    const outVelX = dir * 4.4;
+    for (let i = 0; i < 3; i++) {
+      const sampleU = THREE.MathUtils.clamp(this.surferU + arcOffsetsU[i], SURFER_U_MIN, SURFER_U_MAX);
+      sampleWavePoint(sampleU, arcOffsetsZ[i], wp, this._snapSprayPos);
+      this._snapSprayPos.y += 0.12 + i * 0.05;
+      this.particles.burst({
+        pos: this._snapSprayPos,
+        count: i === 1 ? 6 : 4,
+        speed: 5.2 + i * 0.8,
+        spread: 0.92,
+        upward: isBottomTurnSnap ? 0.62 : 0.48,
+        life: 0.52 + i * 0.06,
+        size: 0.54 + (i === 1 ? 0.12 : 0),
+        color: 0xf4ffff,
+        kind: 'foam',
+        velX: outVelX * (0.85 + i * 0.12),
+        velZ: 2.8 + i * 0.7,
+      });
+      this.particles.burst({
+        pos: this._snapSprayPos,
+        count: i === 1 ? 5 : 3,
+        speed: 6.4 + i * 0.9,
+        spread: 0.82,
+        upward: isBottomTurnSnap ? 0.78 : 0.64,
+        life: 0.56,
+        size: 0.28,
+        color: 0xdffeff,
+        kind: 'drop',
+        velX: outVelX * 1.18,
+        velZ: 3.4 + i * 0.6,
+      });
+    }
+    sampleWavePoint(THREE.MathUtils.clamp(this.surferU + dir * 0.02, SURFER_U_MIN, SURFER_U_MAX), 0.7, wp, this._snapSprayPos);
+    this._snapSprayPos.y += 0.22;
     this.particles.burst({
-      pos: this._wavePos,
-      count: 16,
-      speed: 7.4,
-      spread: 1.35,
-      upward: isBottomTurnSnap ? 0.95 : 0.72,
-      life: 0.56,
-      size: 0.62,
-      color: 0xf4ffff,
-      kind: 'foam',
-      velX: -dir * 2.8,
-    });
-    this.particles.burst({
-      pos: this._wavePos,
-      count: 12,
-      speed: 8.6,
-      spread: 1.25,
-      upward: 1.05,
-      life: 0.58,
-      size: 0.32,
-      color: 0xdffeff,
-      kind: 'drop',
-      velX: -dir * 3.4,
+      pos: this._snapSprayPos,
+      count: 6,
+      speed: 4.4,
+      spread: 1.05,
+      upward: 0.42,
+      life: 0.62,
+      size: 0.76,
+      color: 0xeaffff,
+      kind: 'mist',
+      velX: outVelX * 0.7,
+      velZ: 2.6,
     });
   }
 
@@ -1572,13 +1601,23 @@ export class SurfEngine {
       }
     }
 
-    // 5. Place surfer flush on the 3D curling wave surface (3-point buoyancy average, zero GC)
+    // 5. Place surfer flush on the 3D curling wave surface (5-point nose/tail + cross-rail buoyancy, zero GC)
     sampleWaveSurface(this.surferU, 0, waveParams, this._surfSample);
     sampleWavePoint(this.surferU, -1.05, waveParams, this._buoyNose);
     sampleWavePoint(this.surferU, 1.05, waveParams, this._buoyTail);
+    const railSpanU = 0.028;
+    sampleWavePoint(Math.max(0.0, this.surferU - railSpanU), 0, waveParams, this._buoyRailL);
+    sampleWavePoint(Math.min(0.68, this.surferU + railSpanU), 0, waveParams, this._buoyRailR);
 
     this._wavePos.copy(this._surfSample.pos);
-    const avgY = this._surfSample.pos.y * 0.5 + (this._buoyNose.y + this._buoyTail.y) * 0.25;
+    const railMidY = Math.max(
+      this._surfSample.pos.y,
+      (this._buoyRailL.y + this._buoyRailR.y) * 0.5
+    );
+    const avgY = Math.max(
+      this._surfSample.pos.y + 0.02,
+      railMidY * 0.55 + (this._buoyNose.y + this._buoyTail.y) * 0.225
+    );
     this._waveNormal.copy(this._surfSample.normal);
     if (this._waveNormal.y < 0) this._waveNormal.negate();
 
@@ -1605,6 +1644,7 @@ export class SurfEngine {
       inBarrel: this.inBarrel,
       invulnBlink: this.invulnTimer > 0,
       snapYaw: this.snapYaw,
+      waveU: this.surferU,
     });
 
     this.racerPool.p1Badge.sprite.position.set(
@@ -1638,28 +1678,40 @@ export class SurfEngine {
     if (!this.airborne && this.sprayTimer >= 0.045) {
       this.sprayTimer = 0;
       const carvingHard = Math.abs(this.lean) > 0.35;
+      const leanDir = this.lean >= 0 ? 1 : -1;
+      const sprayU = THREE.MathUtils.clamp(
+        this.surferU + (carvingHard ? leanDir * 0.02 : 0),
+        0,
+        0.68
+      );
+      sampleWavePoint(sprayU, 0.55, waveParams, this._ambientSprayPos);
+      this._ambientSprayPos.y += 0.08;
       this.particles.burst({
-        pos: this._wavePos,
+        pos: this._ambientSprayPos,
         count: carvingHard ? 3 : 2,
-        speed: carvingHard ? 5.8 : 3.4,
-        spread: 0.95,
-        upward: 0.78,
+        speed: carvingHard ? 5.2 : 3.0,
+        spread: 0.85,
+        upward: 0.58,
         life: 0.42,
-        size: carvingHard ? 0.36 : 0.28,
+        size: carvingHard ? 0.3 : 0.24,
         color: this.inBarrel ? 0xd9ffff : 0xffffff,
         kind: carvingHard ? 'drop' : 'mist',
+        velX: carvingHard ? leanDir * 2.2 : 0,
+        velZ: carvingHard ? 1.8 : 0.8,
       });
       if (carvingHard) {
         this.particles.burst({
-          pos: this._wavePos,
+          pos: this._ambientSprayPos,
           count: 2,
-          speed: 4.2,
-          spread: 1.1,
-          upward: 0.55,
-          life: 0.48,
-          size: 0.52,
+          speed: 3.8,
+          spread: 0.95,
+          upward: 0.42,
+          life: 0.46,
+          size: 0.48,
           color: 0xf0ffff,
           kind: 'mist',
+          velX: leanDir * 1.8,
+          velZ: 1.5,
         });
       }
     }

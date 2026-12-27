@@ -445,14 +445,19 @@ const WAVE_FRAGMENT_SHADER = /* glsl */ `
       }
     }
 
-    // Smooth color/reflection match across u = 0 seam with outerOcean (eliminates sharp lighting jump)
-    if (u < 0.14) {
-      float seamBlend = 1.0 - smoothstep(0.0, 0.14, u);
+    // Smooth color/reflection/normal match across u = 0 seam with outerOcean (eliminates dark trough crease)
+    if (u < 0.22) {
+      float seamBlend = 1.0 - smoothstep(0.0, 0.22, u);
+      vec3 flatN = normalize(mix(vec3(0.0, 1.0, 0.0), N, smoothstep(0.0, 0.16, u)));
+      float seamNdl = max(0.0, dot(flatN, L));
+      float seamNdv = clamp(dot(flatN, V), 0.0, 1.0);
+      float seamFresnel = 0.02 + 0.98 * pow(1.0 - seamNdv, 4.2);
+      vec3 seamSkyRefl = sampleSky(reflect(-V, flatN));
       vec3 farLagoon = uDeepColor * vec3(0.68, 0.88, 1.08);
-      vec3 seamWater = mix(farLagoon, uDeepColor * vec3(0.76, 0.94, 1.08), 0.92) * (0.78 + 0.28 * ndl);
-      seamWater = mix(seamWater, skyRefl, clamp(fresnel * 0.54, 0.0, 0.54));
-      seamWater += uSunColor * (specBroad + specSharp * 0.8);
-      finalColor = mix(finalColor, seamWater, seamBlend * 0.88);
+      vec3 seamWater = mix(farLagoon, uDeepColor * vec3(0.76, 0.94, 1.08), 0.92) * (0.78 + 0.28 * seamNdl);
+      seamWater = mix(seamWater, seamSkyRefl, clamp(seamFresnel * 0.58, 0.0, 0.58));
+      seamWater += uSunColor * (specBroad + specSharp * 0.72);
+      finalColor = mix(finalColor, seamWater, seamBlend * 0.92);
     }
 
     // Blend seamlessly into sunlit horizon atmosphere fog
@@ -520,7 +525,7 @@ const OUTER_OCEAN_VERTEX_SHADER = /* glsl */ `
     }
 
     vec3 worldPos = vec3(baseX + disp.x, disp.y, baseZ + disp.z);
-    float skirtDrop = smoothstep(uSeamX - 0.2, uSeamX + 1.8, position.x) * 0.18;
+    float skirtDrop = smoothstep(uSeamX + 0.15, uSeamX + 2.2, position.x) * 0.06;
     worldPos.y -= skirtDrop;
     vWorldPos = worldPos;
     vNormal = normalize(cross(binormal, tangent));

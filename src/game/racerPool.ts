@@ -672,6 +672,7 @@ export function createRacerPool(scene: THREE.Scene): RacerPool {
           flipAngle: r.flipAngle,
           inBarrel: r.inBarrel,
           invulnBlink: r.invulnTimer > 0 && Math.floor(r.invulnTimer * 14) % 2 === 0,
+          waveU: r.u,
         });
         r.badge.sprite.position.set(_waveSample.pos.x, _waveSample.pos.y + r.airOffset + 2.55, _waveSample.pos.z);
 

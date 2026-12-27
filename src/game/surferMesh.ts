@@ -18,6 +18,7 @@ export interface SurferVisuals {
     inBarrel: boolean;
     invulnBlink: boolean;
     snapYaw?: number; // temporary tail-slide cutback yaw kick
+    waveU?: number; // parametric wave position (0..1) for trough bank clamping
   }) => void;
   dispose: () => void;
 }
@@ -173,26 +174,92 @@ function createSoftShadowTexture(): THREE.CanvasTexture {
 }
 
 function createSprayFanTexture(): THREE.CanvasTexture {
+  const w = 256;
+  const h = 128;
   const canvas = document.createElement('canvas');
-  canvas.width = 128;
-  canvas.height = 128;
+  canvas.width = w;
+  canvas.height = h;
   const ctx = canvas.getContext('2d')!;
-  ctx.clearRect(0, 0, 128, 128);
+  ctx.clearRect(0, 0, w, h);
 
-  const grad = ctx.createLinearGradient(0, 128, 0, 0);
-  grad.addColorStop(0, 'rgba(255, 255, 255, 0.85)');
-  grad.addColorStop(0.55, 'rgba(218, 252, 255, 0.52)');
-  grad.addColorStop(1, 'rgba(200, 248, 255, 0.0)');
-  ctx.fillStyle = grad;
+  // Deterministic pseudo-random helper so procedural spray stays crisp and reproducible
+  let seed = 1337;
+  const rand = () => {
+    seed = (seed * 16807) % 2147483647;
+    return (seed - 1) / 2147483646;
+  };
 
-  for (let i = 0; i < 18; i++) {
-    const x = 8 + i * 6.5;
-    const h = 48 + ((i * 29) % 66);
-    const w = 4 + (i % 3) * 2.5;
+  // 1. Broad soft billowing sea-spray mist core near the rail base (bottom = v=0)
+  for (let i = 0; i < 42; i++) {
+    const t = i / 41;
+    const cx = 24 + t * (w - 48) + (rand() - 0.5) * 18;
+    const arch = Math.sin(t * Math.PI);
+    const cy = h - 10 - rand() * (34 + arch * 54);
+    const r = 16 + rand() * 28;
+    const alpha = (0.14 + rand() * 0.22) * (0.4 + arch * 0.6);
+    const g = ctx.createRadialGradient(cx, cy, r * 0.08, cx, cy, r);
+    g.addColorStop(0, `rgba(255, 255, 255, ${alpha.toFixed(3)})`);
+    g.addColorStop(0.55, `rgba(222, 251, 255, ${(alpha * 0.5).toFixed(3)})`);
+    g.addColorStop(1, 'rgba(205, 246, 255, 0)');
+    ctx.fillStyle = g;
     ctx.beginPath();
-    ctx.ellipse(x, 124 - h * 0.45, w, h * 0.5, (x - 64) * 0.004, 0, Math.PI * 2);
+    ctx.arc(cx, cy, r, 0, Math.PI * 2);
     ctx.fill();
   }
+
+  // 2. Curved wispy water streaks sweeping outward and backward toward the tail (+X)
+  for (let i = 0; i < 26; i++) {
+    const t = 0.08 + rand() * 0.82;
+    const arch = Math.sin(t * Math.PI);
+    const x0 = t * w;
+    const y0 = h - 4 - rand() * 14;
+    const dx = 18 + rand() * 38;
+    const dy = -(24 + arch * 52 + rand() * 22);
+    const grad = ctx.createLinearGradient(x0, y0, x0 + dx, y0 + dy);
+    grad.addColorStop(0, `rgba(255, 255, 255, ${(0.28 + rand() * 0.24).toFixed(3)})`);
+    grad.addColorStop(0.55, 'rgba(224, 252, 255, 0.16)');
+    grad.addColorStop(1, 'rgba(210, 248, 255, 0)');
+    ctx.strokeStyle = grad;
+    ctx.lineWidth = 3 + rand() * 7;
+    ctx.lineCap = 'round';
+    ctx.beginPath();
+    ctx.moveTo(x0, y0);
+    ctx.quadraticCurveTo(x0 + dx * 0.3, y0 + dy * 0.65, x0 + dx, y0 + dy);
+    ctx.stroke();
+  }
+
+  // 3. Fine sparkling water droplets thrown clear of the crest
+  for (let i = 0; i < 110; i++) {
+    const t = 0.06 + rand() * 0.88;
+    const arch = Math.sin(t * Math.PI);
+    const px = t * w + (rand() - 0.5) * 16;
+    const py = h - 14 - Math.pow(rand(), 0.72) * (54 + arch * 52);
+    const pr = 1.0 + rand() * 2.6;
+    const pa = 0.28 + rand() * 0.52;
+    ctx.fillStyle = `rgba(248, 255, 255, ${pa.toFixed(3)})`;
+    ctx.beginPath();
+    ctx.arc(px, py, pr, 0, Math.PI * 2);
+    ctx.fill();
+  }
+
+  // 4. Feathered border mask so polygon edges are completely invisible
+  ctx.globalCompositeOperation = 'destination-in';
+  const vMask = ctx.createLinearGradient(0, h, 0, 0);
+  vMask.addColorStop(0.0, 'rgba(255,255,255,0.92)');
+  vMask.addColorStop(0.18, 'rgba(255,255,255,1.0)');
+  vMask.addColorStop(0.68, 'rgba(255,255,255,0.72)');
+  vMask.addColorStop(1.0, 'rgba(255,255,255,0.0)');
+  ctx.fillStyle = vMask;
+  ctx.fillRect(0, 0, w, h);
+
+  const hMask = ctx.createLinearGradient(0, 0, w, 0);
+  hMask.addColorStop(0.0, 'rgba(255,255,255,0.0)');
+  hMask.addColorStop(0.16, 'rgba(255,255,255,1.0)');
+  hMask.addColorStop(0.82, 'rgba(255,255,255,1.0)');
+  hMask.addColorStop(1.0, 'rgba(255,255,255,0.0)');
+  ctx.fillStyle = hMask;
+  ctx.fillRect(0, 0, w, h);
+  ctx.globalCompositeOperation = 'source-over';
 
   const tex = new THREE.CanvasTexture(canvas);
   tex.needsUpdate = true;
@@ -366,7 +433,7 @@ function buildFootGeometry(): THREE.BufferGeometry {
 }
 
 function buildSprayFanGeometry(): THREE.BufferGeometry {
-  const nx = 10;
+  const nx = 12;
   const ny = 6;
   const positions: number[] = [];
   const uvs: number[] = [];
@@ -375,11 +442,14 @@ function buildSprayFanGeometry(): THREE.BufferGeometry {
     const v = j / ny;
     for (let i = 0; i <= nx; i++) {
       const u = i / nx;
-      const x = -v * 1.35 - Math.sin(u * Math.PI) * 0.28 * v;
-      const y = Math.pow(v, 0.72) * 1.05 * Math.sin(u * Math.PI);
-      const z = (u - 0.15) * 2.15 + v * 0.75;
+      const arch = Math.sin(u * Math.PI);
+      // Canonical RIGHT-side outward (+X) & trailing (+Z) low arching roostertail spray
+      const x = v * (0.85 + arch * 0.55);
+      const y = (Math.pow(v, 0.62) * 0.56 - v * v * 0.24) * (0.28 + arch * 0.82);
+      const z = u * 1.55 + v * 0.92;
       positions.push(x, y, z);
-      uvs.push(u, 1 - v);
+      // Three.js flipY=true: v=0 maps to canvas bottom (dense rail spray), v=1 maps to top (feathered mist)
+      uvs.push(u, v);
     }
   }
   const st = nx + 1;
@@ -858,23 +928,42 @@ export function createSurfer(
   rightShoulder.add(rightElbow);
   torsoGroup.add(rightShoulder);
 
-  // 7. Roostertail spray fan (P1 high-detail only, clears back foot toes cleanly)
-  let sprayFan: THREE.Mesh | null = null;
-  let sprayMat: THREE.MeshBasicMaterial | null = null;
+  // 7. Paired Left/Right Roostertail spray fans (P1 high-detail only, mirrored via negative scale.x so both shoot outward & behind tail)
+  let sprayFanR: THREE.Mesh | null = null;
+  let sprayFanL: THREE.Mesh | null = null;
+  let sprayMatR: THREE.MeshBasicMaterial | null = null;
+  let sprayMatL: THREE.MeshBasicMaterial | null = null;
+  let sprayStrR = 0;
+  let sprayStrL = 0;
+  let lastPoseTime = -1;
   if (isHigh) {
     const sprayGeo = track(buildSprayFanGeometry());
     const sprayTex = track(createSprayFanTexture());
-    sprayMat = track(
+    sprayMatR = track(
       new THREE.MeshBasicMaterial({
         map: sprayTex,
         transparent: true,
-        opacity: 0.6,
+        opacity: 0,
         depthWrite: false,
         side: THREE.DoubleSide,
       })
     );
-    sprayFan = new THREE.Mesh(sprayGeo, sprayMat);
-    boardGroup.add(sprayFan);
+    sprayMatL = track(
+      new THREE.MeshBasicMaterial({
+        map: sprayTex,
+        transparent: true,
+        opacity: 0,
+        depthWrite: false,
+        side: THREE.DoubleSide,
+      })
+    );
+    sprayFanR = new THREE.Mesh(sprayGeo, sprayMatR);
+    sprayFanR.position.set(0.42, 0.02, 0.05);
+    sprayFanR.visible = false;
+    sprayFanL = new THREE.Mesh(sprayGeo, sprayMatL);
+    sprayFanL.position.set(-0.42, 0.02, 0.05);
+    sprayFanL.visible = false;
+    boardGroup.add(sprayFanR, sprayFanL);
   }
 
   // 8. Soft grounded contact shadow decal (works cleanly on custom GPU wave shader)
@@ -885,12 +974,12 @@ export function createSurfer(
     new THREE.MeshBasicMaterial({
       map: shadowTex,
       transparent: true,
-      opacity: 0.68,
+      opacity: 0.56,
       depthWrite: false,
     })
   );
   const shadowDisc = new THREE.Mesh(shadowGeo, shadowMat);
-  shadowDisc.position.y = 0.025;
+  shadowDisc.position.y = 0.055;
   root.add(shadowDisc);
 
   // ---------- Zero-Allocation Scratch Objects for 2-Bone Analytical IK ----------
@@ -958,6 +1047,7 @@ export function createSurfer(
     inBarrel,
     invulnBlink,
     snapYaw = 0,
+    waveU = 0.35,
   }: {
     time: number;
     lean: number;
@@ -968,11 +1058,28 @@ export function createSurfer(
     inBarrel: boolean;
     invulnBlink: boolean;
     snapYaw?: number;
+    waveU?: number;
   }) {
+    const dt =
+      lastPoseTime < 0 ? 0.016 : THREE.MathUtils.clamp(time - lastPoseTime, 0, 0.05);
+    lastPoseTime = time;
+
     tiltGroup.visible = !invulnBlink || Math.floor(time * 16) % 2 === 0;
 
+    // Clamp excessive carving roll near the flat wave trough (u ≈ 0.08) so the rail bites naturally
+    const troughBlend = THREE.MathUtils.smoothstep(waveU, 0.08, 0.18);
+    const maxBank = THREE.MathUtils.lerp(0.3, 0.42, troughBlend);
+    const clampedLean = THREE.MathUtils.clamp(lean, -1, 1);
+    const bankAngle = -clampedLean * maxBank;
+
+    // Lift board slightly for flat bottom clearance (+3.2cm) and leaning rail edge so only ~3-5cm bites water
+    const boardLift = airborne
+      ? 0
+      : 0.032 + Math.max(0, 0.44 * Math.sin(Math.abs(bankAngle)) - 0.045);
+
     // Board carving bank & yaw (nose -Z turns RIGHT +X when lean > 0!) + cutback tail slide
-    boardGroup.rotation.z = -lean * 0.42;
+    boardGroup.position.y = boardLift;
+    boardGroup.rotation.z = bankAngle;
     boardGroup.rotation.y = -lean * 0.22 + spinAngle + snapYaw;
     boardGroup.rotation.x = flipAngle;
 
@@ -1037,26 +1144,46 @@ export function createSurfer(
       rightElbow.rotation.set(0.38, 0, 0);
     }
 
-    // Roostertail spray fan erupts cleanly outside carving rail (flares huge during snap!)
-    if (sprayFan && sprayMat) {
+    // Paired Left/Right roostertail spray fans with smooth cross-fade (no jump, always outward & trailing)
+    if (sprayFanR && sprayFanL && sprayMatR && sprayMatL) {
       const snapMag = Math.abs(snapYaw);
-      sprayFan.visible = !airborne && (Math.abs(lean) > 0.08 || snapMag > 0.04);
-      if (sprayFan.visible) {
-        const fanDir = lean >= 0 ? 1 : -1;
-        const absL = Math.abs(lean);
-        sprayFan.position.set(fanDir * 0.5, 0.04, 0.52);
-        sprayFan.rotation.y = fanDir > 0 ? 0.12 : Math.PI - 0.12;
-        sprayFan.scale.set(
-          0.85 + absL * 0.55 + snapMag * 1.15,
-          0.65 + absL * 0.5 + snapMag * 0.95,
-          1.0
-        );
-        sprayMat.opacity = Math.min(0.88, 0.25 + absL * 0.55 + snapMag * 0.45);
+      const targetR =
+        !airborne && (clampedLean > 0.1 || snapYaw < -0.04)
+          ? Math.min(1, Math.max(0, clampedLean) + snapMag * 0.95)
+          : 0;
+      const targetL =
+        !airborne && (clampedLean < -0.1 || snapYaw > 0.04)
+          ? Math.min(1, Math.max(0, -clampedLean) + snapMag * 0.95)
+          : 0;
+      const fadeRate = 1 - Math.exp(-dt * (airborne ? 16 : 9));
+      sprayStrR += (targetR - sprayStrR) * fadeRate;
+      sprayStrL += (targetL - sprayStrL) * fadeRate;
+
+      const trailCounterYaw = -snapYaw * 0.45;
+
+      sprayFanR.visible = sprayStrR > 0.02;
+      if (sprayFanR.visible) {
+        const s = sprayStrR;
+        sprayFanR.position.set(0.42, -0.01 - boardLift * 0.35, 0.05);
+        sprayFanR.rotation.set(0, trailCounterYaw + 0.08, -bankAngle * 0.45);
+        sprayFanR.scale.set(0.68 + s * 0.62, 0.56 + s * 0.48, 0.82 + s * 0.38);
+        sprayMatR.opacity = Math.min(0.72, s * 0.68);
+      }
+
+      sprayFanL.visible = sprayStrL > 0.02;
+      if (sprayFanL.visible) {
+        const s = sprayStrL;
+        sprayFanL.position.set(-0.42, -0.01 - boardLift * 0.35, 0.05);
+        sprayFanL.rotation.set(0, trailCounterYaw - 0.08, -bankAngle * 0.45);
+        // Mirror ONLY X so spray continues trailing backward (+Z) behind the tail!
+        sprayFanL.scale.set(-(0.68 + s * 0.62), 0.56 + s * 0.48, 0.82 + s * 0.38);
+        sprayMatL.opacity = Math.min(0.72, s * 0.68);
       }
     }
 
     shadowDisc.visible = !airborne;
-    shadowDisc.scale.set(0.95 + Math.abs(lean) * 0.12, 1, 1.05);
+    shadowDisc.scale.set(0.95 + Math.abs(clampedLean) * 0.14, 1, 1.05);
+    shadowMat.opacity = 0.56 - Math.abs(clampedLean) * 0.16;
   }
 
   function dispose() {
