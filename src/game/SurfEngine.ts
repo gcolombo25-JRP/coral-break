@@ -123,6 +123,15 @@ export class SurfEngine {
   private airTricksCount = 0;
   private airTrickNames: string[] = [];
 
+  // Bidirectional hard cutback / snap state (top-turn & bottom-turn re-entry)
+  private snapYaw = 0;
+  private snapCooldown = 0;
+  private snapCrouchBoost = 0;
+  private lastStrongDir: -1 | 0 | 1 = 0;
+  private lastStrongDirTimer = 0;
+  private lastTapKey: 'left' | 'right' | null = null;
+  private lastTapTime = 0;
+
   // Barrel tracking
   private inBarrel = false;
   private wasInBarrel = false;
@@ -405,6 +414,12 @@ export class SurfEngine {
     this.targetFlip = 0;
     this.airTricksCount = 0;
     this.airTrickNames = [];
+    this.snapYaw = 0;
+    this.snapCooldown = 0;
+    this.snapCrouchBoost = 0;
+    this.lastStrongDir = 0;
+    this.lastStrongDirTimer = 0;
+    this.lastTapKey = null;
 
     this.inBarrel = false;
     this.wasInBarrel = false;
@@ -473,6 +488,12 @@ export class SurfEngine {
     this.targetFlip = 0;
     this.airTricksCount = 0;
     this.airTrickNames = [];
+    this.snapYaw = 0;
+    this.snapCooldown = 0;
+    this.snapCrouchBoost = 0;
+    this.lastStrongDir = 0;
+    this.lastStrongDirTimer = 0;
+    this.lastTapKey = null;
 
     this.inBarrel = false;
     this.wasInBarrel = false;
@@ -665,6 +686,21 @@ export class SurfEngine {
       else if (code === 'ArrowRight' || code === 'KeyD') this.performAirSpin(1);
       else if (code === 'ArrowUp' || code === 'KeyW') this.performAirFlip();
       else if (code === 'ArrowDown' || code === 'KeyS') this.performAirFlip();
+    } else if (
+      code === 'ArrowLeft' ||
+      code === 'KeyA' ||
+      code === 'ArrowRight' ||
+      code === 'KeyD'
+    ) {
+      const side = code === 'ArrowLeft' || code === 'KeyA' ? 'left' : 'right';
+      const dir: -1 | 1 = side === 'left' ? -1 : 1;
+      const now = this.elapsedTime;
+      const isDoubleTap = this.lastTapKey === side && now - this.lastTapTime <= 0.28;
+      this.lastTapKey = side;
+      this.lastTapTime = now;
+      if (e.shiftKey || isDoubleTap) {
+        this.performCutbackSnap(dir);
+      }
     }
   };
 
@@ -763,6 +799,96 @@ export class SurfEngine {
     this.airTricksCount += 1;
     this.airTrickNames.push('백플립 에어!');
     this.audio.playTrick();
+  }
+
+  public triggerCutbackSnap(dir: -1 | 1): void {
+    this.audio.unlock();
+    if (this.phase !== 'playing' && this.phase !== 'practice') return;
+    this.performCutbackSnap(dir);
+  }
+
+  private performCutbackSnap(dir: -1 | 1): void {
+    if (this.airborne || this.snapCooldown > 0) return;
+    const isPlaying = this.phase === 'playing';
+    const activeSet = WAVE_SETS[Math.min(this.waveSet - 1, WAVE_SETS.length - 1)];
+
+    const isTopTurnSnap = dir === -1 && this.surferU >= 0.42;
+    const isBottomTurnSnap = dir === 1 && this.surferU <= 0.34;
+
+    if (isTopTurnSnap) {
+      // Top of wave (+u) -> whip down (-u) with sharp tail-slide kick
+      this.surferVelU = -1.68;
+      this.snapYaw = 0.56;
+      this.lean = Math.min(this.lean, -0.95);
+      this.snapCrouchBoost = 0.42;
+      this.speed = Math.min(this.speed + 3.0, activeSet.baseSpeed + 19);
+      this.audio.playCutbackSnap(false);
+      if (isPlaying) {
+        this.bumpCombo(1);
+        this.addScore(160);
+      }
+      this.showToast('탑턴 스냅!', isPlaying ? 160 * this.combo : 0);
+    } else if (isBottomTurnSnap) {
+      // Bottom trough (-u) -> compress knees & explode back up (+u) the wave face!
+      this.surferVelU = 1.72;
+      this.snapYaw = -0.56;
+      this.lean = Math.max(this.lean, 0.98);
+      this.snapCrouchBoost = 0.72;
+      this.speed = Math.min(this.speed + 3.8, activeSet.baseSpeed + 19);
+      this.audio.playCutbackSnap(true);
+      if (isPlaying) {
+        this.bumpCombo(1);
+        this.addScore(160);
+      }
+      this.showToast('바텀턴 리엔트리!', isPlaying ? 160 * this.combo : 0);
+    } else {
+      // Sharp mid-wave cutback reversal
+      this.surferVelU = dir * 1.48;
+      this.snapYaw = -dir * 0.46;
+      this.lean = dir > 0 ? Math.max(this.lean, 0.88) : Math.min(this.lean, -0.88);
+      this.snapCrouchBoost = 0.35;
+      this.speed = Math.min(this.speed + 2.4, activeSet.baseSpeed + 19);
+      this.audio.playCutbackSnap(dir > 0);
+      if (isPlaying) {
+        this.bumpCombo(1);
+        this.addScore(120);
+      }
+      this.showToast('컷백 스냅!', isPlaying ? 120 * this.combo : 0);
+    }
+
+    this.snapCooldown = 0.65;
+    this.fovKick = Math.max(this.fovKick, 3.8);
+    this.cameraShake = Math.max(this.cameraShake, 0.24);
+    this.dropletTimer = Math.max(this.dropletTimer, 0.48);
+    this.waveCatchPressure = Math.max(0, this.waveCatchPressure - 0.24);
+    this.waveFadeAmount = Math.max(0, this.waveFadeAmount - 0.28);
+
+    const wp = this.getWaveParams();
+    sampleWavePoint(this.surferU, 0, wp, this._wavePos);
+    this.particles.burst({
+      pos: this._wavePos,
+      count: 16,
+      speed: 7.4,
+      spread: 1.35,
+      upward: isBottomTurnSnap ? 0.95 : 0.72,
+      life: 0.56,
+      size: 0.62,
+      color: 0xf4ffff,
+      kind: 'foam',
+      velX: -dir * 2.8,
+    });
+    this.particles.burst({
+      pos: this._wavePos,
+      count: 12,
+      speed: 8.6,
+      spread: 1.25,
+      upward: 1.05,
+      life: 0.58,
+      size: 0.32,
+      color: 0xdffeff,
+      kind: 'drop',
+      velX: -dir * 3.4,
+    });
   }
 
   private showToast(label: string, points: number): void {
@@ -1174,13 +1300,37 @@ export class SurfEngine {
     } else if (isRiding) {
       const keySteer = (right ? 1 : 0) - (left ? 1 : 0);
       const steer = THREE.MathUtils.clamp(keySteer + remoteRoll, -1, 1);
+
+      if (this.snapCooldown > 0) this.snapCooldown = Math.max(0, this.snapCooldown - dt);
+      if (this.lastStrongDirTimer > 0) this.lastStrongDirTimer = Math.max(0, this.lastStrongDirTimer - dt);
+      else this.lastStrongDir = 0;
+
+      // Rapid reversal from strong carve triggers Top-Turn Snap (+u -> -u) or Bottom-Turn Re-entry (-u -> +u)
+      if (!this.airborne && this.snapCooldown <= 0) {
+        if (this.lastStrongDir !== 0 && this.lastStrongDirTimer > 0 && steer * this.lastStrongDir < -0.52) {
+          this.performCutbackSnap(steer > 0 ? 1 : -1);
+          this.lastStrongDir = 0;
+          this.lastStrongDirTimer = 0;
+        } else if (Math.abs(steer) > 0.55) {
+          this.lastStrongDir = steer > 0 ? 1 : -1;
+          this.lastStrongDirTimer = 0.45;
+        }
+      }
+
       const accelU = this.airborne ? 0.55 : 2.25;
       this.surferVelU += steer * accelU * dt;
       this.surferVelU *= Math.pow(0.06, dt); // Smooth water rail grip damping
       this.surferU = THREE.MathUtils.clamp(this.surferU + this.surferVelU * dt, SURFER_U_MIN, SURFER_U_MAX);
 
+      this.snapYaw *= Math.pow(0.025, dt);
+      this.snapCrouchBoost = Math.max(0, this.snapCrouchBoost - dt * 2.1);
+
       this.lean = THREE.MathUtils.lerp(this.lean, steer * 0.95 + this.surferVelU * 1.2, dt * 9);
-      this.crouch = THREE.MathUtils.lerp(this.crouch, stall || remoteCrouch ? 1 : 0, dt * 10);
+      this.crouch = THREE.MathUtils.lerp(
+        this.crouch,
+        Math.max(stall || remoteCrouch ? 1 : 0, this.snapCrouchBoost),
+        dt * 10
+      );
 
       // Slope-responsive speed + real pocket sweet spot vs. collapsing whitewater drag!
       const steepness = THREE.MathUtils.clamp(-this._waveNormal.x, 0, 1);
@@ -1454,6 +1604,7 @@ export class SurfEngine {
       flipAngle: this.flipAngle,
       inBarrel: this.inBarrel,
       invulnBlink: this.invulnTimer > 0,
+      snapYaw: this.snapYaw,
     });
 
     this.racerPool.p1Badge.sprite.position.set(

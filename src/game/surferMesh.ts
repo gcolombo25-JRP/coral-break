@@ -17,6 +17,7 @@ export interface SurferVisuals {
     flipAngle: number; // aerial grab/flip
     inBarrel: boolean;
     invulnBlink: boolean;
+    snapYaw?: number; // temporary tail-slide cutback yaw kick
   }) => void;
   dispose: () => void;
 }
@@ -956,6 +957,7 @@ export function createSurfer(
     flipAngle,
     inBarrel,
     invulnBlink,
+    snapYaw = 0,
   }: {
     time: number;
     lean: number;
@@ -965,12 +967,13 @@ export function createSurfer(
     flipAngle: number;
     inBarrel: boolean;
     invulnBlink: boolean;
+    snapYaw?: number;
   }) {
     tiltGroup.visible = !invulnBlink || Math.floor(time * 16) % 2 === 0;
 
-    // Board carving bank & yaw (nose -Z turns RIGHT +X when lean > 0!)
+    // Board carving bank & yaw (nose -Z turns RIGHT +X when lean > 0!) + cutback tail slide
     boardGroup.rotation.z = -lean * 0.42;
-    boardGroup.rotation.y = -lean * 0.22 + spinAngle;
+    boardGroup.rotation.y = -lean * 0.22 + spinAngle + snapYaw;
     boardGroup.rotation.x = flipAngle;
 
     const effectiveCrouch = THREE.MathUtils.clamp(crouch + (inBarrel ? 0.56 : 0), 0, 1);
@@ -1005,7 +1008,7 @@ export function createSurfer(
 
     // Torso: forward lean (-rotX), opens further forward toward nose (-Z -> cumulative -36°)
     const spinePitch = -0.12 - effectiveCrouch * 0.26 - (airborne ? 0.1 : 0);
-    torsoGroup.rotation.set(spinePitch, 0.46 - lean * 0.14, -lean * 0.12);
+    torsoGroup.rotation.set(spinePitch, 0.46 - lean * 0.14 - snapYaw * 0.38, -lean * 0.12);
 
     // Neck/Head: counter-pitched UP (+rotX) to look level straight down the wave line (-16°)
     neckGroup.rotation.set(-(pelvisPitch + spinePitch) * 0.88 - 0.04, 0.34, 0);
@@ -1034,16 +1037,21 @@ export function createSurfer(
       rightElbow.rotation.set(0.38, 0, 0);
     }
 
-    // Roostertail spray fan erupts cleanly outside carving rail
+    // Roostertail spray fan erupts cleanly outside carving rail (flares huge during snap!)
     if (sprayFan && sprayMat) {
-      sprayFan.visible = !airborne && Math.abs(lean) > 0.08;
+      const snapMag = Math.abs(snapYaw);
+      sprayFan.visible = !airborne && (Math.abs(lean) > 0.08 || snapMag > 0.04);
       if (sprayFan.visible) {
         const fanDir = lean >= 0 ? 1 : -1;
         const absL = Math.abs(lean);
         sprayFan.position.set(fanDir * 0.5, 0.04, 0.52);
         sprayFan.rotation.y = fanDir > 0 ? 0.12 : Math.PI - 0.12;
-        sprayFan.scale.set(0.85 + absL * 0.55, 0.65 + absL * 0.5, 1.0);
-        sprayMat.opacity = Math.min(0.72, 0.25 + absL * 0.55);
+        sprayFan.scale.set(
+          0.85 + absL * 0.55 + snapMag * 1.15,
+          0.65 + absL * 0.5 + snapMag * 0.95,
+          1.0
+        );
+        sprayMat.opacity = Math.min(0.88, 0.25 + absL * 0.55 + snapMag * 0.45);
       }
     }
 

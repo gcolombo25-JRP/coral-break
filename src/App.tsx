@@ -458,6 +458,9 @@ export function App() {
                   <kbd className="kbd">→</kbd> 카빙 / 스핀
                 </span>
                 <span className="key-item">
+                  <kbd className="kbd">Shift</kbd> 급변침
+                </span>
+                <span className="key-item">
                   <kbd className="kbd">↓</kbd> 웅크리기
                 </span>
                 <span className="key-item">
@@ -519,7 +522,7 @@ export function App() {
                 <Compass size={15} color="#08b3a8" />
                 <span>연습장 모드</span>
                 <span className="dot-sep" />
-                <span>장애물 OFF</span>
+                <span>장애물 OFF · 급변침(Shift/반전)</span>
               </div>
             </div>
 
@@ -563,6 +566,15 @@ export function App() {
                 onToggleExpanded={() => setShowVirtualPhone((v) => !v)}
               />
             </div>
+          </div>
+
+          <div className="hud-center-float">
+            {hud.trickToast && (
+              <div className="trick-toast" key={hud.trickToast.id}>
+                <Sparkles size={16} color="#ff8c42" />
+                <span>{hud.trickToast.label}</span>
+              </div>
+            )}
           </div>
 
           <CalibrationWizard

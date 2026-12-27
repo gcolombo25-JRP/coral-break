@@ -372,6 +372,19 @@ export class SurfAudioEngine {
     this.tone(739.99, 'sine', 0.24, 0.16, now + 0.05);
   }
 
+  public playCutbackSnap(isUpward: boolean): void {
+    if (!this.ctx || !this.limiter || this.muted) return;
+    const now = this.ctx.currentTime;
+    // Pressurized carving rail-slice water spray + crisp tail bite
+    if (isUpward) {
+      this.noiseSweep(0.28, 620, 2900, 0.16, 'bandpass', 0.14, 0);
+      this.pitchDrop(110, 260, 0.18, 'sine', 0.11, now);
+    } else {
+      this.noiseSweep(0.32, 2600, 860, 0.18, 'bandpass', -0.14, 0);
+      this.pitchDrop(240, 95, 0.2, 'triangle', 0.1, now);
+    }
+  }
+
   public playLand(): void {
     if (!this.ctx || !this.limiter || this.muted) return;
     const now = this.ctx.currentTime;
