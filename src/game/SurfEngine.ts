@@ -183,6 +183,7 @@ export class SurfEngine {
   private sprayTimer = 0;
   private lipMistTimer = 0;
   private sprayCurtainTimer = 0;
+  private crashScatterTimer = 0;
   private chaseSprayTimer = 0;
   private lipCrashCooldown = 0;
   private soupSprayTimer = 0;
@@ -2025,6 +2026,51 @@ export class SurfEngine {
             life: 0.56,
             size: 0.64 + power * 0.24,
             color: 0xecfeff,
+            kind: 'foam',
+          });
+        }
+      }
+    }
+
+    // Lip-crash scatter: many translucent droplets/bubbles of varied size flung off the pitching lip,
+    // plus an impact plume where the lip lands (real-wave reference: flying beads over a fluffy foam mass).
+    this.crashScatterTimer += dt;
+    if (this.crashScatterTimer >= 0.05) {
+      this.crashScatterTimer = 0;
+      const sz = this.peelZ + (Math.random() - 0.4) * 16.0;
+      getWaveBreakProfile(sz, waveParams, this._breakProfile);
+      const pw = Math.max(this._breakProfile.pitch, this._breakProfile.collapse, this._breakProfile.barrel * 0.8);
+      if (pw > 0.3 && sz > -58 && sz < 18) {
+        sampleWavePoint(0.9 + Math.random() * 0.09, sz, waveParams, this._curtainPos);
+        const n = pw > 0.7 ? 5 : 3;
+        for (let k = 0; k < n; k++) {
+          const big = Math.random() < 0.25;
+          this.particles.burst({
+            pos: this._curtainPos,
+            count: 1,
+            speed: 3.6 + Math.random() * 4.5 + pw * 2.0,
+            spread: 1.6,
+            upward: 0.15 + Math.random() * 0.5,
+            life: 0.55 + Math.random() * 0.55,
+            size: big ? 0.34 + Math.random() * 0.22 : 0.1 + Math.random() * 0.14,
+            color: 0xffffff,
+            kind: Math.random() < 0.3 ? 'bubble' : 'drop',
+            velX: -1.2,
+            velZ: 3.5 + pw * 3,
+          });
+        }
+        if (this._breakProfile.collapse > 0.5) {
+          // impact plume: heavy foam puffs thrown up where lip lands on the face
+          sampleWavePoint(0.3 + Math.random() * 0.25, sz, waveParams, this._chasePos);
+          this.particles.burst({
+            pos: this._chasePos,
+            count: 3,
+            speed: 4.4 + this._breakProfile.collapse * 2.2,
+            spread: 1.1,
+            upward: 0.95,
+            life: 0.7,
+            size: 1.05 + this.swellBoost * 0.2,
+            color: 0xffffff,
             kind: 'foam',
           });
         }
