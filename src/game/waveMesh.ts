@@ -1,5 +1,8 @@
 import * as THREE from 'three';
 import {
+  BACK_OCEAN_MAX_X,
+  BACK_OCEAN_SEGMENTS_X,
+  BACK_OCEAN_SEGMENTS_Z,
   OUTER_OCEAN_MIN_X,
   OUTER_OCEAN_SEGMENTS_X,
   OUTER_OCEAN_SEGMENTS_Z,
@@ -23,6 +26,7 @@ export interface WaveVisuals {
   group: THREE.Group;
   waveMesh: THREE.Mesh;
   outerOcean: THREE.Mesh;
+  backOcean: THREE.Mesh;
   noiseTexture: THREE.DataTexture;
   setQuality: (opts: {
     foamPrimaryCount: number;
@@ -68,6 +72,40 @@ const SHARED_SWELL_GLSL = /* glsl */ `
       y += q * sin(f);
     }
     return -0.06 + y * swellScale;
+  }
+
+  vec3 sampleOuterSwellNormal(float x, float worldZ, float t, float swellBoost) {
+    float swellScale = 0.76 + swellBoost * 0.38;
+    float dydx = 0.0;
+    float dydz = 0.0;
+    for (int i = 0; i < 4; i++) {
+      float wl = max(0.5, uSwell[i].w);
+      float k = TWO_PI / wl;
+      float c = sqrt(GRAVITY / k) * uSwellMeta[i].y;
+      vec2 d = normalize(uSwell[i].xy);
+      float q = min(uSwell[i].z, uSwellMeta[i].x / k);
+      float f = k * (d.x * x + d.y * worldZ - c * t);
+      float waY = k * q * swellScale * cos(f);
+      dydx += d.x * waY;
+      dydz += d.y * waY;
+    }
+    return normalize(vec3(-dydx, 1.0, -dydz));
+  }
+`;
+
+const SHARED_OUTER_RIPPLE_GLSL = /* glsl */ `
+  // Analytical outer ripple gradient (no finite-difference 3x sampling!)
+  vec2 outerRippleGrad(vec2 p, float t) {
+    float a1 = p.x * 1.4 + p.y * 0.65 - t * 1.8;
+    float a2 = p.x * 0.78 - p.y * 1.85 + t * 1.45 + 1.2;
+    float a3 = p.x * 2.35 + p.y * 1.9 - t * 2.6 + 0.5;
+    float c1 = cos(a1) * 0.32;
+    float c2 = cos(a2) * 0.24;
+    float s3 = -sin(a3) * 0.14;
+    return vec2(
+      c1 * 1.4 + c2 * 0.78 + s3 * 2.35,
+      c1 * 0.65 - c2 * 1.85 + s3 * 1.9
+    );
   }
 `;
 
@@ -247,6 +285,7 @@ const WAVE_CORE_GLSL = /* glsl */ `
 
     float x = 0.0;
     float y = 0.0;
+    bool hitFloor = false;
     float env = r.env;
     float collapsedDrop = r.collapse * smoothstep(0.35, 1.0, u);
 
@@ -262,9 +301,9 @@ const WAVE_CORE_GLSL = /* glsl */ `
       float spineX = meanderX + r.spanX - r.collapse * 1.4 * env;
       float spineY = r.seamY * (1.0 - 0.72 * env) + r.baseHeight - r.collapse * 0.85 * env;
 
-      // Unbroken green swell crest rounds gently down the back (+X)
-      float xBack = spineX + t * 3.4;
-      float yBack = spineY + (sin(t * PI * 0.72) * 0.55 - t * t * 1.45) * env;
+      // Unbroken green swell crest rounds smoothly down the back (+X) to back-ocean sea level
+      float xBack = spineX + t * 7.5;
+      float yBack = mix(spineY, r.seamY, pow(max(t, 0.0001), 1.35)) + sin(t * PI) * 0.42 * env;
 
       // C1-continuous elliptical-ballistic arch: NEVER folds backward (+X)!
       float phi = t * r.phiMax;
@@ -280,7 +319,8 @@ const WAVE_CORE_GLSL = /* glsl */ `
 
       x = mix(xBack, xCurl, r.curlOn);
       y = mix(yBack, yCurl, r.curlOn);
-      float floorY = r.collapse > 0.35 ? r.seamY + 0.18 * env : r.seamY - 0.22;
+      float floorY = r.collapse > 0.35 ? r.seamY + 0.18 * env : r.seamY - 0.06;
+      hitFloor = y < floorY;
       y = max(floorY, y);
 
       // Organic visual-only chandelier scalloping along overhanging lip tip (thickens during pinch)
@@ -289,12 +329,15 @@ const WAVE_CORE_GLSL = /* glsl */ `
         float edgeScallop = smoothstep(0.82, 1.0, u) * r.curlOn * clamp(r.barrel + r.pitch * 0.5, 0.0, 1.0);
         float scallop = sin(r.worldZ * 0.28 + uTime * 1.3) * 0.26
                       + cos(r.worldZ * 0.52 - uTime * 1.7 + 1.1) * 0.14;
-        y -= scallop * edgeScallop * 0.45 * pinchThick;
-        x -= scallop * edgeScallop * 0.30 * pinchThick;
+        float floorScallopFade = hitFloor ? 0.25 : 1.0;
+        y -= scallop * edgeScallop * 0.45 * pinchThick * floorScallopFade;
+        x -= scallop * edgeScallop * 0.30 * pinchThick * floorScallopFade;
       }
     }
 
-    float edgeFade = smoothstep(0.0, 0.22, u);
+    float backEdgeFade = 1.0 - smoothstep(0.82, 1.0, u) * (1.0 - r.curlOn);
+    float floorRippleFade = (u > 0.68 && hitFloor) ? 0.25 : 1.0;
+    float edgeFade = smoothstep(0.0, 0.22, u) * backEdgeFade * floorRippleFade;
     x += rippleX * edgeFade * r.faceMod * max(0.15, env);
     y += rippleY * edgeFade * r.faceMod * env;
 
@@ -317,7 +360,9 @@ const WAVE_VERTEX_SHADER = /* glsl */ `
   varying float vPitch;
   varying float vCollapse;
   varying float vCurlOn;
+  varying float vCloseK;
   varying float vEnv;
+  varying vec3 vSeamNormal;
 
   void main() {
     float u = position.x;
@@ -342,8 +387,10 @@ const WAVE_VERTEX_SHADER = /* glsl */ `
     vPitch = row.pitch;
     vCollapse = row.collapse;
     vCurlOn = row.curlOn;
+    vCloseK = row.closeK;
     vEnv = row.env;
     vNormal = normalize(mat3(modelMatrix) * n);
+    vSeamNormal = sampleOuterSwellNormal(p0.x, row.worldZ, uTime, uSwellBoost);
 
     vec4 worldPosition = modelMatrix * vec4(p0, 1.0);
     vWorldPos = worldPosition.xyz;
@@ -381,7 +428,11 @@ const WAVE_FRAGMENT_SHADER = /* glsl */ `
   varying float vPitch;
   varying float vCollapse;
   varying float vCurlOn;
+  varying float vCloseK;
   varying float vEnv;
+  varying vec3 vSeamNormal;
+
+  ${SHARED_OUTER_RIPPLE_GLSL}
 
   // Analytical capillary ripple derivatives (glassy low-freq + choppy high-freq)
   vec2 waveRippleGrad(float u, float worldZ, float t) {
@@ -430,7 +481,8 @@ const WAVE_FRAGMENT_SHADER = /* glsl */ `
     float safePhase = clamp(uBarrelPhase, 0.0, 1.0);
 
     // 1. Perturb geometric normal: smooth glassy barrel pocket vs choppy sparkling outer shoulder
-    vec3 baseN = normalize(vNormal);
+    float insideMask = gl_FrontFacing ? 0.0 : 1.0;
+    vec3 baseN = gl_FrontFacing ? -normalize(vNormal) : normalize(vNormal);
     vec2 rGrad = waveRippleGrad(u, worldZ, uTime);
     vec2 chopGrad = waveRippleGrad(u * 3.8, worldZ * 3.6 + 4.1, uTime * 1.45);
     float ripAmp = (0.042 + 0.015 * vPitch + 0.012 * vSurge) * mix(1.0, 0.26, innerPocket) * detailFade * glassyMask;
@@ -496,12 +548,12 @@ const WAVE_FRAGMENT_SHADER = /* glsl */ `
     waterBody += sssTint * (sssHeight * thinness * (0.10 + 0.34 * backLight) + ceilSss) * glassyMask;
 
     // Clean deep translucent teal/sapphire barrel cavity (deepens smoothly during tube pinch)
-    float pocketDepth = smoothstep(0.14, 0.56, u) * vBarrel * (1.0 - smoothstep(0.80, 0.98, u));
+    float pocketDepth = smoothstep(0.14, 0.56, u) * vBarrel * (1.0 - smoothstep(0.80, 0.98, u)) * insideMask;
     float tubeContrast = 0.46 + 0.36 * uBarrelBlend + 0.14 * safePinch;
     waterBody = mix(waterBody, uDeepColor * vec3(0.07, 0.34, 0.48), clamp(pocketDepth * tubeContrast, 0.0, 0.88));
 
     // Soft domain-warped underwater caustic veins strictly inside hollow barrels
-    float barrelPresence = smoothstep(0.54, 0.92, vBarrel) * (0.22 + 0.78 * max(safePhase, uBarrelBlend));
+    float barrelPresence = smoothstep(0.54, 0.92, vBarrel) * (0.22 + 0.78 * max(safePhase, uBarrelBlend)) * insideMask;
     if (detailFade > 0.02 && barrelPresence > 0.01 && u > 0.16 && u < 0.56) {
       float causticMask = smoothstep(0.16, 0.30, u) * (1.0 - smoothstep(0.42, 0.56, u))
                         * barrelPresence * (1.0 - vCollapse * 0.78) * detailFade;
@@ -516,7 +568,7 @@ const WAVE_FRAGMENT_SHADER = /* glsl */ `
     // Restrained sunlit exit bounce focused toward mouth (-Z), tighter on pinch, brighter on spit
     float mouthStart = mix(-2.0, -7.5, safePinch);
     float downTube = smoothstep(mouthStart, -32.0, worldZ);
-    float innerArch = smoothstep(0.28, 0.82, u) * (1.0 - smoothstep(0.88, 1.0, u)) * vBarrel;
+    float innerArch = smoothstep(0.28, 0.82, u) * (1.0 - smoothstep(0.88, 1.0, u)) * vBarrel * insideMask;
     vec3 warmExitTint = mix(uSunColor, vec3(1.0, 0.74, 0.46), 0.38);
     float exitBackGlow = downTube * innerArch * (0.05 + 0.28 * uBarrelBlend + 0.16 * safeSpit);
     waterBody += warmExitTint * exitBackGlow;
@@ -597,40 +649,49 @@ const WAVE_FRAGMENT_SHADER = /* glsl */ `
       }
     }
 
-    // Organic pixel-resolution seafoam feathering along the breaking overhanging lip edge
-    if (u > 0.87 && vCurlOn > 0.20) {
-      float tipT = smoothstep(0.87, 1.0, u);
+    // Organic pixel-resolution seafoam feathering strictly on open overhanging lip tips (solid sheet on closed barrels)
+    if (u > 0.935 && vCurlOn > 0.20) {
+      float tipT = smoothstep(0.935, 1.0, u);
       float curlFade = smoothstep(0.20, 0.55, vCurlOn);
-      vec4 tearTex = texture2D(uNoise, vec2(worldZ * 0.13 - uTime * 0.16, u * 2.7 - uTime * 0.34));
-      float feather = (1.0 - tipT) + (tearTex.g * 0.68 + tearTex.a * 0.32 - 0.38) * 0.95 * vCurlOn;
+      float openTip = (1.0 - smoothstep(0.12, 0.50, vCloseK)) * smoothstep(4.5, 9.0, distCam);
+      vec4 tearTex = texture2D(uNoise, vec2(worldZ * 0.38 - uTime * 0.22, u * 6.5 - uTime * 0.42));
+      float feather = (1.0 - tipT) + (tearTex.g * 0.68 + tearTex.a * 0.32 - 0.42) * 0.72 * vCurlOn;
       #if USE_LIP_DISCARD
-        if (feather < 0.32 * tipT * curlFade) discard;
-        float rimBoost = smoothstep(0.52, 0.30, feather / max(0.001, tipT)) * curlFade * foamErode;
+        if (openTip > 0.05 && feather < 0.28 * tipT * curlFade * openTip) discard;
+        float rimBoost = smoothstep(0.55, 0.24, feather / max(0.001, tipT)) * curlFade * foamErode;
         finalColor = mix(finalColor, foamWhite, clamp(rimBoost * 0.85, 0.0, 0.92));
       #else
         // Low-spec mobile Early-Z path: soft foam/sky edge feathering with zero discard
         float rimBoost = smoothstep(0.58, 0.20, feather / max(0.001, tipT)) * curlFade * foamErode;
-        finalColor = mix(finalColor, mix(foamWhite, uSkyHorizon, 0.30 * tipT), clamp(rimBoost * 0.84, 0.0, 0.92));
+        finalColor = mix(finalColor, mix(foamWhite, uSkyHorizon, 0.30 * tipT * openTip), clamp(rimBoost * 0.84, 0.0, 0.92));
       #endif
     }
 
-    // Smooth color/reflection/normal match across u = 0 seam with outerOcean (eliminates dark trough crease)
-    float seamBlend = (1.0 - smoothstep(0.0, 0.22, u));
+    // Smooth color/reflection/normal match across u = 0 seam (outerOcean) and unbroken u = 1 backslope (backOcean)
+    float backSeamBlend = smoothstep(0.76, 1.0, u) * (1.0 - smoothstep(0.05, 0.45, vCurlOn));
+    float seamBlend = max(1.0 - smoothstep(0.0, 0.28, u), backSeamBlend);
     float flatFade = 1.0 - smoothstep(0.04, 0.35, vEnv);
     seamBlend = max(seamBlend, flatFade * 0.65);
     if (seamBlend > 0.005) {
-      vec3 flatN = normalize(mix(vec3(0.0, 1.0, 0.0), N, smoothstep(0.0, 0.16, u) * smoothstep(0.02, 0.28, vEnv)));
-      float seamNdl = max(0.0, dot(flatN, L));
-      float seamNdv = clamp(dot(flatN, V), 0.0, 1.0);
+      float edgeFlatness = smoothstep(0.0, 0.18, u) * (1.0 - smoothstep(0.84, 1.0, u) * (1.0 - vCurlOn)) * smoothstep(0.02, 0.28, vEnv);
+      vec2 srGrad = outerRippleGrad(vec2(vWorldPos.x * 0.55, worldZ * 0.52), uTime);
+      vec3 oceanN = normalize(normalize(vSeamNormal) + vec3(-srGrad.x * 0.095 * detailFade, 0.0, srGrad.y * 0.095 * detailFade));
+      vec3 seamN = normalize(mix(oceanN, N, edgeFlatness * 0.5));
+      float seamNdl = max(0.0, dot(seamN, L));
+      float seamNdv = clamp(dot(seamN, V), 0.0, 1.0);
       float seamFresnel = 0.02 + 0.98 * pow(1.0 - seamNdv, 4.2);
-      vec3 seamSkyRefl = sampleSky(reflect(-V, flatN));
+      vec3 seamSkyRefl = sampleSky(reflect(-V, seamN));
       vec3 farLagoon = uDeepColor * vec3(0.68, 0.88, 1.08);
-      vec3 swellTint = mix(farLagoon, uDeepColor * vec3(0.76, 0.94, 1.08), 0.96);
+      float nearWaveX = 1.0 - smoothstep(18.0, 108.0, abs(vWorldPos.x + 6.0));
+      vec3 swellTint = mix(farLagoon, uDeepColor * vec3(0.76, 0.94, 1.08), nearWaveX);
       float crestMask = smoothstep(0.06, 0.44, vWorldPos.y);
       vec3 seamWater = mix(swellTint, uMidColor * vec3(0.92, 1.06, 1.08), crestMask * (0.28 + 0.14 * uSwellBoost));
       seamWater *= (0.78 + 0.28 * seamNdl);
       seamWater = mix(seamWater, seamSkyRefl, clamp(seamFresnel * 0.62, 0.0, 0.64));
-      seamWater += uSunColor * (specBroad + specSharp * 0.72);
+      float seamNdh = max(0.0, dot(seamN, H));
+      float seamSpecBroad = pow(seamNdh, 38.0) * 0.10;
+      float seamSpecSharp = min(pow(seamNdh, 180.0) * 0.78, 0.75);
+      seamWater += uSunColor * (seamSpecBroad + seamSpecSharp) * (0.68 + 0.40 * detailFade);
       seamWater += uMintColor * crestMask * 0.06;
       finalColor = mix(finalColor, seamWater, seamBlend);
     }
@@ -700,7 +761,7 @@ const OUTER_OCEAN_VERTEX_SHADER = /* glsl */ `
     }
 
     vec3 worldPos = vec3(baseX + disp.x, disp.y, baseZ + disp.z);
-    float skirtDrop = smoothstep(uSeamX + 0.15, uSeamX + 2.2, position.x) * 0.06;
+    float skirtDrop = smoothstep(uSeamX + 0.02, uSeamX + 1.8, position.x) * 0.55;
     worldPos.y -= skirtDrop;
     vWorldPos = worldPos;
     vNormal = normalize(cross(binormal, tangent));
@@ -731,19 +792,7 @@ const OUTER_OCEAN_FRAGMENT_SHADER = /* glsl */ `
   varying float vWaveHeight;
   varying float vSeamFactor;
 
-  // Analytical outer ripple gradient (no finite-difference 3x sampling!)
-  vec2 outerRippleGrad(vec2 p, float t) {
-    float a1 = p.x * 1.4 + p.y * 0.65 - t * 1.8;
-    float a2 = p.x * 0.78 - p.y * 1.85 + t * 1.45 + 1.2;
-    float a3 = p.x * 2.35 + p.y * 1.9 - t * 2.6 + 0.5;
-    float c1 = cos(a1) * 0.32;
-    float c2 = cos(a2) * 0.24;
-    float s3 = -sin(a3) * 0.14;
-    return vec2(
-      c1 * 1.4 + c2 * 0.78 + s3 * 2.35,
-      c1 * 0.65 - c2 * 1.85 + s3 * 1.9
-    );
-  }
+  ${SHARED_OUTER_RIPPLE_GLSL}
 
   vec3 sampleSky(vec3 dir) {
     float h = clamp(dir.y * 0.5 + 0.5, 0.0, 1.0);
@@ -773,7 +822,8 @@ const OUTER_OCEAN_FRAGMENT_SHADER = /* glsl */ `
     float ndl = max(0.0, dot(N, L));
 
     vec3 farLagoon = uDeepColor * vec3(0.68, 0.88, 1.08);
-    vec3 swellTint = mix(farLagoon, uDeepColor * vec3(0.76, 0.94, 1.08), smoothstep(-105.0, -15.0, vWorldPos.x));
+    float nearWaveX = 1.0 - smoothstep(18.0, 108.0, abs(vWorldPos.x + 6.0));
+    vec3 swellTint = mix(farLagoon, uDeepColor * vec3(0.76, 0.94, 1.08), nearWaveX);
     float crestMask = smoothstep(0.06, 0.44, vWaveHeight);
     vec3 base = mix(swellTint, uMidColor * vec3(0.92, 1.06, 1.08), crestMask * (0.28 + 0.14 * uSwellBoost));
     base *= (0.78 + 0.28 * ndl);
@@ -801,10 +851,89 @@ const OUTER_OCEAN_FRAGMENT_SHADER = /* glsl */ `
 
     float fogFactor = smoothstep(34.0, 118.0, distCam);
     float edgeFadeZ = smoothstep(-88.0, -135.0, vWorldPos.z);
-    float edgeFadeX = smoothstep(-105.0, -175.0, vWorldPos.x);
+    float edgeFadeX = smoothstep(105.0, 175.0, abs(vWorldPos.x));
     float finalFog = clamp(max(fogFactor * 0.96, max(edgeFadeZ, edgeFadeX)), 0.0, 1.0);
     col = mix(col, uFogColor, finalFog);
     gl_FragColor = vec4(col, 1.0);
+  }
+`;
+
+const BACK_OCEAN_VERTEX_SHADER = /* glsl */ `
+  ${WAVE_CORE_GLSL}
+
+  attribute float aSeamFactor;
+
+  varying vec3 vWorldPos;
+  varying vec3 vNormal;
+  varying float vWaveHeight;
+  varying float vSeamFactor;
+
+  void main() {
+    float worldZ = position.z - uTravel;
+    float meander = getTroughMeanderX(worldZ, uTime, uSwellBoost);
+
+    float baseX = position.x + meander * aSeamFactor;
+    float baseZ = position.z;
+
+    float swellScale = 0.76 + uSwellBoost * 0.38;
+    float innerMask = 1.0 - smoothstep(0.72, 1.0, aSeamFactor);
+    float horizScale = 1.85 * swellScale * innerMask;
+
+    vec3 disp = vec3(0.0, -0.06, 0.0);
+    vec3 tangent = vec3(1.0, 0.0, 0.0);
+    vec3 binormal = vec3(0.0, 0.0, 1.0);
+
+    for (int i = 0; i < 4; i++) {
+      float wl = max(0.5, uSwell[i].w);
+      float k = TWO_PI / wl;
+      float c = sqrt(GRAVITY / k) * uSwellMeta[i].y;
+      vec2 d = normalize(uSwell[i].xy);
+      float q = min(uSwell[i].z, uSwellMeta[i].x / k);
+      float f = k * (d.x * baseX + d.y * worldZ - c * uTime);
+
+      float sinF = sin(f);
+      float cosF = cos(f);
+      float waY = k * q * swellScale;
+      float waH = k * q * horizScale;
+
+      disp.x += d.x * q * cosF * horizScale;
+      disp.y += q * sinF * swellScale;
+      disp.z += d.y * q * cosF * horizScale;
+
+      tangent += vec3(
+        -d.x * d.x * waH * sinF,
+        d.x * waY * cosF,
+        -d.x * d.y * waH * sinF
+      );
+      binormal += vec3(
+        -d.x * d.y * waH * sinF,
+        d.y * waY * cosF,
+        -d.y * d.y * waH * sinF
+      );
+    }
+
+    vec3 worldPos = vec3(baseX + disp.x, disp.y, baseZ + disp.z);
+    vNormal = normalize(cross(binormal, tangent));
+
+    float leftSkirt = (1.0 - smoothstep(uSeamX - 0.4, uSeamX + 1.6, position.x)) * 0.05;
+    worldPos.y -= leftSkirt;
+
+    if (baseZ > -96.5 && baseZ < 26.5 && baseX < 34.0) {
+      WaveRow row = evalRow(clamp(baseZ, -95.0, 24.0));
+      float spineX = row.seamX + row.wallMeander + row.spanX - row.collapse * 1.4 * row.env;
+      float waveRightX = mix(spineX + 7.2, spineX - 0.8, row.curlOn);
+      float inWaveZ = smoothstep(-95.5, -91.5, baseZ) * (1.0 - smoothstep(23.5, 25.5, baseZ));
+      float backSeamBlend = (1.0 - smoothstep(waveRightX - 0.5, waveRightX + 6.0, baseX)) * inWaveZ * (1.0 - row.curlOn);
+      worldPos.y = mix(worldPos.y, row.seamY, backSeamBlend);
+      float insideWave = (1.0 - smoothstep(waveRightX - 1.6, waveRightX + 0.6, baseX)) * inWaveZ;
+      worldPos.y -= insideWave * (0.55 + row.env * 1.45);
+    }
+
+    vWorldPos = worldPos;
+    vWaveHeight = disp.y;
+    vSeamFactor = 0.0;
+
+    gl_Position = projectionMatrix * modelViewMatrix * vec4(worldPos, 1.0);
   }
 `;
 
@@ -944,7 +1073,8 @@ const FOAM_CLOUD_FRAG = /* glsl */ `
     float fogFactor = smoothstep(38.0, 118.0, length(cameraPosition.xz - vWorldPos.xz));
     col = mix(col, uFogColor, fogFactor * 0.88);
 
-    float alpha = smoothstep(0.08, 0.78, softEdge) * vOpacity * (1.0 - fogFactor * 0.55);
+    float nearCamFade = smoothstep(1.4, 3.6, length(cameraPosition - vWorldPos));
+    float alpha = smoothstep(0.08, 0.78, softEdge) * vOpacity * (1.0 - fogFactor * 0.55) * nearCamFade;
     gl_FragColor = vec4(col, alpha);
   }
 `;
@@ -1130,6 +1260,86 @@ export function createWaveVisuals(opts?: { allowLipDiscard?: boolean }): WaveVis
   const outerOcean = new THREE.Mesh(outerGeo, outerMat);
   outerOcean.frustumCulled = false;
   group.add(outerOcean);
+
+  // ---- Right/back ocean extending behind & beyond the wave to the right horizon ----
+  const bxCount = BACK_OCEAN_SEGMENTS_X + 1;
+  const bzCount = BACK_OCEAN_SEGMENTS_Z + 1;
+  const bVertCount = bxCount * bzCount;
+  const bPos = new Float32Array(bVertCount * 3);
+  const bSeam = new Float32Array(bVertCount);
+  const bIndices: number[] = [];
+
+  for (let iz = 0; iz <= BACK_OCEAN_SEGMENTS_Z; iz++) {
+    const vz = iz / BACK_OCEAN_SEGMENTS_Z;
+    const easedZ = Math.pow(vz, 1.24);
+    const z = THREE.MathUtils.lerp(OUTER_OCEAN_Z_MAX, OUTER_OCEAN_Z_MIN, easedZ);
+    for (let ix = 0; ix <= BACK_OCEAN_SEGMENTS_X; ix++) {
+      // First 20 segments give ~1.6m spacing across the wave zone (-15.4 .. +18.0); remaining 16 ease to +240
+      const x =
+        ix <= 20
+          ? THREE.MathUtils.lerp(WAVE_SEAM_X - 0.4, 18.0, ix / 20)
+          : THREE.MathUtils.lerp(18.0, BACK_OCEAN_MAX_X, Math.pow((ix - 20) / (BACK_OCEAN_SEGMENTS_X - 20), 1.85));
+      const idx = iz * bxCount + ix;
+      bPos[idx * 3] = x;
+      bPos[idx * 3 + 1] = 0;
+      bPos[idx * 3 + 2] = z;
+      bSeam[idx] = Math.pow(1.0 - THREE.MathUtils.clamp((x - WAVE_SEAM_X) / 22.0, 0, 1), 1.35);
+    }
+  }
+
+  for (let iz = 0; iz < BACK_OCEAN_SEGMENTS_Z; iz++) {
+    for (let ix = 0; ix < BACK_OCEAN_SEGMENTS_X; ix++) {
+      const a = iz * bxCount + ix;
+      const b = a + 1;
+      const c = a + bxCount;
+      const d = c + 1;
+      bIndices.push(a, b, c);
+      bIndices.push(b, d, c);
+    }
+  }
+
+  const backGeo = new THREE.BufferGeometry();
+  backGeo.setAttribute('position', new THREE.BufferAttribute(bPos, 3));
+  backGeo.setAttribute('aSeamFactor', new THREE.BufferAttribute(bSeam, 1));
+  backGeo.setIndex(bIndices);
+
+  const backMat = new THREE.ShaderMaterial({
+    uniforms: {
+      uTime: { value: 0 },
+      uTravel: { value: 0 },
+      uSwellBoost: { value: 0 },
+      uDetailScale: { value: 1.0 },
+      uNoise: { value: noiseTexture },
+      uSeamX: { value: WAVE_SEAM_X },
+      uSwell: { value: swellUniform },
+      uSwellMeta: { value: swellMetaUniform },
+      uWaveHeight: { value: 5.8 },
+      uBarrelStrength: { value: 0.96 },
+      uPeelZ: { value: 9.0 },
+      uPeelWidth: { value: 11.5 },
+      uSectionEnergy: { value: 1.0 },
+      uCollapseStrength: { value: 0.85 },
+      uLipWrapScale: { value: 1.0 },
+      uLifeAmp: { value: 1.0 },
+      uBarrelPinch: { value: 0.0 },
+      uBarrelClose: { value: 0.0 },
+      uSunDir: { value: new THREE.Vector3(0.45, 0.44, -0.78).normalize() },
+      uSkyZenith: { value: new THREE.Color(0x1f8fe3) },
+      uSkyHorizon: { value: new THREE.Color(0xc4f5fa) },
+      uDeepColor: { value: new THREE.Color(0x077fa1) },
+      uMidColor: { value: new THREE.Color(0x0ab8b0) },
+      uFogColor: { value: new THREE.Color(0x9eeaf5) },
+      uSunColor: { value: new THREE.Color(0xfff6dc) },
+      uMintColor: { value: new THREE.Color(0x94faed) },
+    },
+    vertexShader: BACK_OCEAN_VERTEX_SHADER,
+    fragmentShader: OUTER_OCEAN_FRAGMENT_SHADER,
+    side: THREE.FrontSide,
+  });
+
+  const backOcean = new THREE.Mesh(backGeo, backMat);
+  backOcean.frustumCulled = false;
+  group.add(backOcean);
 
   // ---- GPU-driven backlit seafoam plumes (3 -> 2 draw calls, 0ms CPU loop!) ----
   const zSpan = WAVE_Z_MAX - WAVE_Z_MIN;
@@ -1360,6 +1570,7 @@ export function createWaveVisuals(opts?: { allowLipDiscard?: boolean }): WaveVis
     chasingFoamGeo.instanceCount = Math.max(0, Math.min(CHASING_FOAM_COUNT, q.foamChaseCount));
     waveMaterial.uniforms.uDetailScale.value = q.detailScale;
     outerMat.uniforms.uDetailScale.value = q.detailScale;
+    backMat.uniforms.uDetailScale.value = q.detailScale;
     effectsEnabled = q.effectsEnabled;
     if (!effectsEnabled) {
       for (let i = 0; i < GOD_RAY_COUNT; i++) {
@@ -1451,6 +1662,28 @@ export function createWaveVisuals(opts?: { allowLipDiscard?: boolean }): WaveVis
     outerMat.uniforms.uSunColor.value.copy(theme.sunColor);
     outerMat.uniforms.uMintColor.value.copy(theme.waveMint);
 
+    backMat.uniforms.uTime.value = params.time;
+    backMat.uniforms.uTravel.value = params.travelDist;
+    backMat.uniforms.uSwellBoost.value = swellBoost;
+    backMat.uniforms.uWaveHeight.value = params.waveHeight;
+    backMat.uniforms.uBarrelStrength.value = params.barrelStrength;
+    backMat.uniforms.uPeelZ.value = params.peelZ ?? 9.0;
+    backMat.uniforms.uPeelWidth.value = params.peelWidth ?? 11.5;
+    backMat.uniforms.uSectionEnergy.value = params.sectionEnergy ?? 1.0;
+    backMat.uniforms.uCollapseStrength.value = params.collapseStrength ?? 0.85;
+    backMat.uniforms.uLipWrapScale.value = params.lipWrapScale ?? 1.0;
+    backMat.uniforms.uLifeAmp.value = lifeAmp;
+    backMat.uniforms.uBarrelPinch.value = barrelPinch;
+    backMat.uniforms.uBarrelClose.value = params.barrelClose ?? 0.0;
+    backMat.uniforms.uSunDir.value.copy(theme.sunDir);
+    backMat.uniforms.uSkyZenith.value.copy(theme.skyZenith);
+    backMat.uniforms.uSkyHorizon.value.copy(theme.skyHorizon);
+    backMat.uniforms.uDeepColor.value.copy(theme.waveDeep);
+    backMat.uniforms.uMidColor.value.copy(theme.waveMid);
+    backMat.uniforms.uFogColor.value.copy(theme.fogColor);
+    backMat.uniforms.uSunColor.value.copy(theme.sunColor);
+    backMat.uniforms.uMintColor.value.copy(theme.waveMint);
+
     // Zero-CPU volumetric foam update (positions & scale run 100% in FOAM_GPU_VERT!)
     syncFoamUniforms(foamPrimaryMat, params, theme, swellBoost, lifeAmp, lifeFoam, barrelPinch);
     syncFoamUniforms(chaseMat, params, theme, swellBoost, lifeAmp, lifeFoam, barrelPinch);
@@ -1515,6 +1748,8 @@ export function createWaveVisuals(opts?: { allowLipDiscard?: boolean }): WaveVis
     waveMaterial.dispose();
     outerGeo.dispose();
     outerMat.dispose();
+    backGeo.dispose();
+    backMat.dispose();
     baseFoamGeo.dispose();
     foamPrimaryGeo.dispose();
     foamPrimaryMat.dispose();
@@ -1526,5 +1761,5 @@ export function createWaveVisuals(opts?: { allowLipDiscard?: boolean }): WaveVis
     exitFlareMat.dispose();
   }
 
-  return { group, waveMesh, outerOcean, noiseTexture, setQuality, update, dispose };
+  return { group, waveMesh, outerOcean, backOcean, noiseTexture, setQuality, update, dispose };
 }

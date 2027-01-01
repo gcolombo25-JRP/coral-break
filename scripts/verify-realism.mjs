@@ -61,7 +61,7 @@ async function main() {
       jack: 0, pitch: 0, collapse: 0, barrel: 0, lipWrap: 0,
       seamX: -15, seamY: 0, wallMeander: 0, chopAmp: 1, baseHeight: 6,
       wallCup: 0.4, spanX: 16.4, curlOn: 0, archRx: 2, archRy: 0.6,
-      phiMax: Math.PI * 0.5, faceMod: 1,
+      phiMax: Math.PI * 0.5, closeK: 0, faceMod: 1,
     };
     const rowPinched = { ...row };
     const outSurf = {
@@ -125,7 +125,44 @@ async function main() {
     waveMod.prepareWaveRow(0, { ...baseParams, lifeAmp: 1, barrelPinch: 0.8 }, rowPinched);
     assert.ok(rowPinched.archRx < row.archRx, `pinch should shrink archRx (${rowPinched.archRx} < ${row.archRx})`);
     assert.ok(rowPinched.archRy < row.archRy, `pinch should shrink archRy (${rowPinched.archRy} < ${row.archRy})`);
-    console.log(`✓ waveMath.ts verified (${sampleCount} samples)`);
+
+    // 2b. Full-wrap barrelClose check
+    const rowOpen = { ...row };
+    const rowClosed = { ...row };
+    const lipPt = new THREE.Vector3();
+    waveMod.prepareWaveRow(2.0, { ...baseParams, lifeAmp: 1, barrelPinch: 0.1, barrelClose: 0 }, rowOpen);
+    waveMod.prepareWaveRow(2.0, { ...baseParams, lifeAmp: 1, barrelPinch: 0.1, barrelClose: 1 }, rowClosed);
+    assert.ok(rowClosed.closeK > 0.5, `expected closeK > 0.5, got ${rowClosed.closeK}`);
+    assert.ok(rowClosed.phiMax > rowOpen.phiMax, `expected closed phiMax (${rowClosed.phiMax}) > open phiMax (${rowOpen.phiMax})`);
+    waveMod.sampleWaveRowPoint(1.0, rowClosed, lipPt);
+    assert.ok(Math.abs(lipPt.y - rowClosed.seamY) < 0.35, `expected closed lip tip near seamY (${lipPt.y} vs ${rowClosed.seamY})`);
+
+    // 2c. Unbroken backslope continuity check (curlOn === 0 joins seamY smoothly)
+    const backRow = { ...row };
+    const crestPt = new THREE.Vector3();
+    const backPt = new THREE.Vector3();
+    waveMod.prepareWaveRow(-40, { ...baseParams, peelZ: 20, lipWrapScale: 0.05, barrelStrength: 0.2, lifeAmp: 1.0 }, backRow);
+    assert.equal(backRow.curlOn, 0, `expected unbroken shoulder curlOn=0, got ${backRow.curlOn}`);
+    waveMod.sampleWaveRowPoint(0.68, backRow, crestPt);
+    waveMod.sampleWaveRowPoint(1.0, backRow, backPt);
+    assert.ok(backPt.x > crestPt.x + 5.0, `expected backslope to extend +X (${backPt.x} vs ${crestPt.x})`);
+    assert.ok(Math.abs(backPt.y - backRow.seamY) < 0.12, `expected backslope end near seamY (${backPt.y} vs ${backRow.seamY})`);
+
+    // 2d. Camera surface helpers accuracy check
+    const helperRow = { ...row };
+    const samplePt = new THREE.Vector3();
+    waveMod.prepareWaveRow(4.0, { ...baseParams, lifeAmp: 1, barrelClose: 0.8 }, helperRow);
+    const outerX = helperRow.seamX - 6.0;
+    const expectedOuterY = waveMod.sampleOuterSwellHeight(outerX, helperRow.worldZ, helperRow.time, helperRow.swellBoost);
+    assert.ok(Math.abs(waveMod.sampleWaterSurfaceYAtX(outerX, helperRow) - expectedOuterY) < 1e-6, 'outer swell Y mismatch');
+    for (const u of [0.15, 0.38, 0.56, 0.68]) {
+      waveMod.sampleWaveRowPoint(u, helperRow, samplePt);
+      const yErr = Math.abs(waveMod.sampleWaterSurfaceYAtX(samplePt.x, helperRow) - samplePt.y);
+      const xErr = Math.abs(waveMod.sampleFaceXAtY(samplePt.y, helperRow) - samplePt.x);
+      assert.ok(yErr < 0.08, `sampleWaterSurfaceYAtX error too high at u=${u}: ${yErr}`);
+      assert.ok(xErr < 0.08, `sampleFaceXAtY error too high at u=${u}: ${xErr}`);
+    }
+    console.log(`✓ waveMath.ts verified (${sampleCount} samples + close/backslope/helpers)`);
 
     // 3. BarrelController checks (500 deterministic runs: 6:4 long vs short sustain)
     const ctrl = new barrelMod.BarrelController();

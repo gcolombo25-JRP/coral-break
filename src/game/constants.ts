@@ -68,6 +68,11 @@ export const OUTER_OCEAN_Z_MAX = 40.0;
 export const OUTER_OCEAN_SEGMENTS_X = 36;
 export const OUTER_OCEAN_SEGMENTS_Z = 76;
 
+// Back/right ocean mesh bounds (extends ocean surface behind & beyond the wave to the right horizon)
+export const BACK_OCEAN_MAX_X = 240.0;
+export const BACK_OCEAN_SEGMENTS_X = 36;
+export const BACK_OCEAN_SEGMENTS_Z = 64;
+
 // Periodic Big Swell event tuning (seconds)
 export const BIG_SWELL_FIRST_DELAY = 18;
 export const BIG_SWELL_INTERVAL_MIN = 28;

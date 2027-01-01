@@ -465,6 +465,7 @@ export function sampleWaveRowPoint(
 
   let x = 0;
   let y = 0;
+  let hitFloor = false;
   const env = row.env;
   const collapsedDrop = row.collapse * THREE.MathUtils.smoothstep(u, 0.35, 1.0);
 
@@ -483,9 +484,11 @@ export function sampleWaveRowPoint(
     const spineX = meanderX + row.spanX - row.collapse * 1.4 * env;
     const spineY = row.seamY * (1.0 - 0.72 * env) + row.baseHeight - row.collapse * 0.85 * env;
 
-    // Unbroken green swell crest rounds gently down the back (+X)
-    const xBack = spineX + t * 3.4;
-    const yBack = spineY + (Math.sin(t * Math.PI * 0.72) * 0.55 - t * t * 1.45) * env;
+    // Unbroken green swell crest rounds smoothly down the back (+X) to back-ocean sea level
+    const xBack = spineX + t * 7.5;
+    const yBack =
+      THREE.MathUtils.lerp(spineY, row.seamY, Math.pow(t, 1.35)) +
+      Math.sin(t * Math.PI) * 0.42 * env;
 
     // C1-continuous elliptical-ballistic arch: NEVER folds backward (+X)!
     const phi = t * row.phiMax;
@@ -501,11 +504,14 @@ export function sampleWaveRowPoint(
 
     x = THREE.MathUtils.lerp(xBack, xCurl, row.curlOn);
     y = THREE.MathUtils.lerp(yBack, yCurl, row.curlOn);
-    const floorY = row.collapse > 0.35 ? row.seamY + 0.18 * env : row.seamY - 0.22;
-    if (y < floorY) y = floorY;
+    const floorY = row.collapse > 0.35 ? row.seamY + 0.18 * env : row.seamY - 0.06;
+    hitFloor = y < floorY;
+    if (hitFloor) y = floorY;
   }
 
-  const edgeFade = THREE.MathUtils.smoothstep(u, 0.0, 0.22);
+  const backEdgeFade = 1.0 - THREE.MathUtils.smoothstep(u, 0.82, 1.0) * (1.0 - row.curlOn);
+  const floorRippleFade = u > 0.68 && hitFloor ? 0.25 : 1.0;
+  const edgeFade = THREE.MathUtils.smoothstep(u, 0.0, 0.22) * backEdgeFade * floorRippleFade;
   x += rippleX * edgeFade * row.faceMod * Math.max(0.15, env);
   y += rippleY * edgeFade * row.faceMod * env;
 
@@ -671,4 +677,47 @@ export function getWhitewaterAtSurfer(
   const reachU = THREE.MathUtils.lerp(0.68, 0.14, _barrelCheck.collapse);
   const coverage = THREE.MathUtils.smoothstep(u, reachU - 0.1, reachU + 0.16);
   return THREE.MathUtils.clamp((_barrelCheck.collapse - 0.25) * 1.45 * coverage, 0, 1);
+}
+
+const _camSamplePt = new THREE.Vector3();
+
+/**
+ * Zero-allocation lookup of the ocean or wave-face surface Y at world X on a prepared row.
+ * Uses outer Gerstner swell left of `seamX` and a 10-step binary search on `u ∈ [0, 0.68]`.
+ */
+export function sampleWaterSurfaceYAtX(x: number, row: WaveRowCache): number {
+  if (x <= row.seamX) {
+    return sampleOuterSwellHeight(x, row.worldZ, row.time, row.swellBoost);
+  }
+  sampleWaveRowPoint(0.68, row, _camSamplePt);
+  if (x >= _camSamplePt.x) return _camSamplePt.y;
+  let lo = 0;
+  let hi = 0.68;
+  for (let i = 0; i < 10; i++) {
+    const mid = (lo + hi) * 0.5;
+    sampleWaveRowPoint(mid, row, _camSamplePt);
+    if (_camSamplePt.x < x) lo = mid;
+    else hi = mid;
+  }
+  sampleWaveRowPoint((lo + hi) * 0.5, row, _camSamplePt);
+  return _camSamplePt.y;
+}
+
+/**
+ * Zero-allocation lookup of the concave wave-face X coordinate at a given height `targetY`.
+ */
+export function sampleFaceXAtY(targetY: number, row: WaveRowCache): number {
+  sampleWaveRowPoint(0.68, row, _camSamplePt);
+  if (targetY >= _camSamplePt.y) return _camSamplePt.x;
+  if (targetY <= row.seamY) return row.seamX;
+  let lo = 0;
+  let hi = 0.68;
+  for (let i = 0; i < 10; i++) {
+    const mid = (lo + hi) * 0.5;
+    sampleWaveRowPoint(mid, row, _camSamplePt);
+    if (_camSamplePt.y < targetY) lo = mid;
+    else hi = mid;
+  }
+  sampleWaveRowPoint((lo + hi) * 0.5, row, _camSamplePt);
+  return _camSamplePt.x;
 }

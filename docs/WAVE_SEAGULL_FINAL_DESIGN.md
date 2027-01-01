@@ -256,3 +256,15 @@ a1 = mix(a1, 0.12, glide);  a2 = mix(a2, -0.10, glide);  a3 = mix(a3, -0.18, gli
 - 갈매기 톤: 돌고래/서퍼와 같은 **스타일라이즈드 리얼리즘**, 메쉬는 **코드 생성**(에셋 파일 없음)
 - 최소 지원: 중급 모바일 45fps, 최저 티어 30fps 보장
 - 플레이 중 파도 최저 높이 30%(리폼), 타이틀 화면은 완전 소멸 연출
+
+---
+
+## 8. 후속 고도화 기록 (배럴 완전 감김 · 돌고래식 갈매기 · 배럴 카메라 · 우측 바다)
+- **배럴 완전 감김 (`barrelClose`)**: `waveMath.ts` / `waveMesh.ts` (`WAVE_CORE_GLSL`)에 `barrelClose` (0~1) → `closeK` 신호를 추가하고 `phiMax`를 최대 `1.58π`까지 연장해 립 끝이 수면(`floorY = seamY - 0.06` / `collapse > 0.35` 시 `seamY + 0.18 * env`)에 닿아 닫힌 튜브를 형성하도록 개선. `barrelController.ts`가 아키타입별로 완전 감김(`fullWrap`, 45~70%) 여부를 추첨하고 타이틀 데모에서도 주기적으로 완전 감김을 연출.
+- **갈매기 돌고래식 색상 (`seagull.ts`)**: 돌고래의 카운터셰이딩(`0x2c6f91` → `0xe6f6fc`)을 버텍스 컬러 그라데이션으로 머리(진한 청색 정수리 → 옅은 볼/목), 꼬리(옅은 뿌리 → 중앙이 짙은 청색 끝깃, 옅은 아랫면), 다리·발(청회색 상부 → 주황 발목, 윗면 끝 청색 톤, 옅은 발바닥)에 적용. 삼각형 수(650) 및 단일 드로콜(`InstancedMesh`) 유지.
+- **배럴 내부 카메라 & 수면 아래 클리핑 방지 (`SurfEngine.ts`, `waveMath.ts`, `waveMesh.ts`)**:
+  - 기존에는 립이 감기고 `collapse >= 0.45`일 때 카메라를 립 바깥(`leftmostX - 1.8`)으로 밀어내어 배럴 내부 시선이 막히고, 수면 하한 가드 부재로 페이스 아래로 잠기는 문제가 있었음.
+  - `barrelCamBlend` 선행 진입, 배럴 출구(`z = -14`) 중심 조준, `sampleFaceXAtY`/`sampleWaterSurfaceYAtX` 기반의 튜브 내부 회랑 클램프, 보간 후 절대 수면/립 가드(`minAllowedY = max(wyNow, wyAhead) + 1.05`), 그리고 `FOAM_CLOUD_FRAG` 근거리 렌즈 페이드를 추가해 전 구간 수면 침수 0회 및 완전 감김 배럴 시야 유지.
+- **파도 너머 우측 바다 (`waveMesh.ts`, `waveMath.ts`, `environment.ts`, `constants.ts`)**:
+  - `waveMath.ts`/`waveMesh.ts`의 비파괴 뒷면(`u > 0.68`, `curlOn → 0`)을 `seamY`까지 7.5m 완만하게 연결하고 `WAVE_FRAGMENT_SHADER`의 `gl_FrontFacing` 노멀 반전 및 `insideMask` 마스킹으로 닫힌 배럴 외부 음영 왜곡을 제거.
+  - `OUTER_OCEAN_FRAGMENT_SHADER`를 좌우 대칭(`abs(vWorldPos.x)`)으로 확장하고 동일 프래그먼트 셰이더를 공유하는 `backOcean` 메쉬(드로우콜 +1, `x = -15.4 .. +240`) 및 `skyMat` 수평선 하단 바다 폴백을 추가.

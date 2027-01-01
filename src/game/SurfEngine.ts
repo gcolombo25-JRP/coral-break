@@ -37,10 +37,12 @@ import {
   getWhitewaterAtSurfer,
   isSurferInBarrel,
   prepareWaveRow,
+  sampleFaceXAtY,
   sampleWaveNormal,
   sampleWavePoint,
   sampleWaveRowPoint,
   sampleWaveSurface,
+  sampleWaterSurfaceYAtX,
   type WaveBreakProfile,
   type WaveEvalParams,
   type WaveRowCache,
@@ -157,6 +159,7 @@ export class SurfEngine {
   private inBarrel = false;
   private wasInBarrel = false;
   private barrelVisualBlend = 0;
+  private barrelCamBlend = 0;
   private barrelProgress = 0;
   private barrelScoreAcc = 0;
   private inPocketSweetSpot = false;
@@ -571,7 +574,19 @@ export class SurfEngine {
           lifeFoam: Number(this.waveLifeFoam.toFixed(2)),
           barrelSubPhase: this.barrelSubPhase,
           barrelPinch: Number(this.barrelPinch.toFixed(2)),
+          barrelClose: Number(this.barrelClose.toFixed(2)),
+          inBarrel: this.inBarrel,
           barrelHoldSeconds: Number(this.barrelHoldSeconds.toFixed(2)),
+          camPos: [
+            Number(this.camera.position.x.toFixed(2)),
+            Number(this.camera.position.y.toFixed(2)),
+            Number(this.camera.position.z.toFixed(2)),
+          ],
+          camWaterClearance: (() => {
+            prepareWaveRow(this.camera.position.z, this.getWaveParams(), this._camRow);
+            const wy = sampleWaterSurfaceYAtX(this.camera.position.x, this._camRow);
+            return Number((this.camera.position.y - wy).toFixed(2));
+          })(),
           maxBirds: this.quality.settings.maxBirds,
           foamPrimary: this.quality.settings.foamPrimaryCount,
           foamChase: this.quality.settings.foamChaseCount,
@@ -695,6 +710,7 @@ export class SurfEngine {
     this.inBarrel = false;
     this.wasInBarrel = false;
     this.barrelVisualBlend = 0;
+    this.barrelCamBlend = 0;
     this.barrelProgress = 0;
     this.barrelScoreAcc = 0;
     this.inPocketSweetSpot = false;
@@ -794,6 +810,7 @@ export class SurfEngine {
     this.inBarrel = false;
     this.wasInBarrel = false;
     this.barrelVisualBlend = 0;
+    this.barrelCamBlend = 0;
     this.barrelProgress = 0;
     this.invulnTimer = 0;
     this.wipeoutFlashTimer = 0;
@@ -862,6 +879,7 @@ export class SurfEngine {
     this.inBarrel = false;
     this.wasInBarrel = false;
     this.barrelVisualBlend = 0;
+    this.barrelCamBlend = 0;
     this.barrelProgress = 0;
     this.swellPhase = 'calm';
     this.swellTimer = BIG_SWELL_FIRST_DELAY;
@@ -1570,10 +1588,13 @@ export class SurfEngine {
       this.inWhitewater = false;
       this.whitewaterAmount = 0;
     } else if (isTitle) {
-      // Sweeping 22s showcase cycle: swell birth -> jacking -> hollow barrel (+spit) -> closeout -> lacy dissipation
+      // Sweeping 22s showcase cycle: swell birth -> jacking -> hollow barrel (+full wrap +spit) -> closeout -> lacy dissipation
       this.swellBoost = 0.08 + Math.sin(this.elapsedTime * 0.22) * 0.08;
       const c = this.elapsedTime % 22.0;
       this.barrelSpit = Math.max(0, this.barrelSpit - dt * 1.4);
+      const titleCloseTarget =
+        c < 8.5 ? 0 : c < 10.5 ? 0.55 : c < 13.8 ? 0.92 : c < 16.5 ? 0.25 : 0;
+      this.barrelClose = THREE.MathUtils.damp(this.barrelClose, titleCloseTarget, 2.2, dt);
 
       if (c < 4.5) {
         const t = c / 4.5;
@@ -2149,6 +2170,20 @@ export class SurfEngine {
     // Update 3D wave geometry, volumetric foam, sky, seagulls, dolphins & wake trail
     const barrelTarget = this.inBarrel ? 1 : 0;
     this.barrelVisualBlend = THREE.MathUtils.lerp(this.barrelVisualBlend, barrelTarget, Math.min(1, dt * 4.5));
+    const barrelCamTarget =
+      this.inBarrel ||
+      (isPlaying &&
+        this.waveSection === 'barrel' &&
+        this.barrelSubPhase !== 'collapsing' &&
+        this.surferU >= 0.20 &&
+        !this.airborne)
+        ? 1
+        : 0;
+    this.barrelCamBlend = THREE.MathUtils.lerp(
+      this.barrelCamBlend,
+      barrelCamTarget,
+      Math.min(1, dt * 4.5)
+    );
     this.renderer.toneMappingExposure = 1.08 - this.barrelVisualBlend * 0.14;
     this.waveVisuals.update(waveParams, this.currentTheme, this.barrelVisualBlend);
     this.environment.update(
@@ -2960,6 +2995,12 @@ export class SurfEngine {
   private updateCamera(dt: number, params: WaveEvalParams, surgeFactor: number): void {
     const sx = this.surfer.root.position.x;
     const sy = this.surfer.root.position.y;
+    const b =
+      this.cameraMode === 'barrel'
+        ? 1
+        : this.cameraMode === 'dynamic'
+        ? this.barrelCamBlend
+        : 0;
 
     let offsetX = -5.6;
     let offsetY = 3.2;
@@ -2970,13 +3011,13 @@ export class SurfEngine {
     let targetFov = 58;
 
     if (this.cameraMode === 'barrel') {
-      offsetX = -3.2;
-      offsetY = 1.65;
-      offsetZ = 7.2;
-      lookX = sx + 1.8;
-      lookY = sy + 1.32;
-      lookZ = -18;
-      targetFov = 66;
+      offsetX = -2.3;
+      offsetY = 1.55;
+      offsetZ = 5.4;
+      lookX = sx + 1.6;
+      lookY = sy + 1.2;
+      lookZ = -14;
+      targetFov = 70;
     } else if (this.cameraMode === 'classic') {
       offsetX = -8.4;
       offsetY = 5.4;
@@ -2985,17 +3026,15 @@ export class SurfEngine {
       lookY = sy + 1.5;
       lookZ = -20;
       targetFov = 54;
-    }
-
-    // Dynamic camera glides smoothly inside the spacious barrel arch without binary jumps
-    if (this.cameraMode === 'dynamic') {
-      const b = this.barrelVisualBlend;
-      offsetX = THREE.MathUtils.lerp(-5.6, -3.2, b);
-      offsetY = THREE.MathUtils.lerp(3.2, 1.75, b);
-      offsetZ = THREE.MathUtils.lerp(10.6, 7.8, b);
-      lookX = sx + THREE.MathUtils.lerp(2.8, 1.8, b);
-      lookY = sy + THREE.MathUtils.lerp(1.25, 1.32, b);
-      targetFov = THREE.MathUtils.lerp(58, 66, b);
+    } else {
+      // Dynamic camera glides smoothly inside the hollow barrel arch with anticipated entry
+      offsetX = THREE.MathUtils.lerp(-5.6, -2.4, b);
+      offsetY = THREE.MathUtils.lerp(3.2, 1.65, b);
+      offsetZ = THREE.MathUtils.lerp(10.6, 5.8, b);
+      lookX = sx + THREE.MathUtils.lerp(2.8, 1.6, b);
+      lookY = sy + THREE.MathUtils.lerp(1.25, 1.2, b);
+      lookZ = THREE.MathUtils.lerp(-18, -14, b);
+      targetFov = THREE.MathUtils.lerp(58, 70, b);
     }
 
     // Pull camera slightly wider during multi-racer competitions so rivals remain readable
@@ -3013,6 +3052,36 @@ export class SurfEngine {
     const speedFovBoost = THREE.MathUtils.clamp((this.speed - 22) * 0.28, 0, 5.5);
     targetFov += speedFovBoost + surgeFactor * 2.0 + this.swellBoost * 2.4 + this.fovKick;
 
+    // Aim down the actual barrel exit mouth when riding inside or approaching a tube
+    const isRidingPhase = this.phase === 'playing' || this.phase === 'practice';
+    if (isRidingPhase && b > 0.02) {
+      prepareWaveRow(-14, params, this._camRow);
+      sampleWaveRowPoint(0.46, this._camRow, this._camLipPt);
+      const mouthWallX = this._camLipPt.x;
+      const mouthWallY = this._camLipPt.y;
+      let mouthCenterX = mouthWallX - 2.0;
+      let mouthCenterY = Math.max(mouthWallY + 0.8, sy + 1.2);
+      if (this._camRow.curlOn > 0.35) {
+        let mLeftX = Infinity;
+        let mCeilY = -Infinity;
+        for (const uS of [0.78, 0.86, 0.94, 0.98]) {
+          sampleWaveRowPoint(uS, this._camRow, this._camLipPt);
+          if (this._camLipPt.x < mLeftX) mLeftX = this._camLipPt.x;
+          if (this._camLipPt.y > mCeilY) mCeilY = this._camLipPt.y;
+        }
+        if (mLeftX < mouthWallX - 1.2) {
+          mouthCenterX = THREE.MathUtils.lerp(mLeftX, mouthWallX, 0.56);
+        }
+        mouthCenterY = THREE.MathUtils.clamp(
+          sy + 1.25,
+          Math.max(1.2, this._camRow.seamY + 1.2),
+          Math.max(1.6, mCeilY - 1.5)
+        );
+      }
+      lookX = THREE.MathUtils.lerp(sx + 2.8, mouthCenterX, b);
+      lookY = THREE.MathUtils.lerp(sy + 1.25, mouthCenterY, b);
+    }
+
     // Gently pull back during title screen for sweeping postcard vista
     let targetRoll = 0;
     if (this.phase === 'title') {
@@ -3025,7 +3094,7 @@ export class SurfEngine {
       lookZ = -24;
       targetFov = 56;
       targetRoll = Math.sin(this.elapsedTime * 0.22) * 0.012;
-    } else if (this.phase === 'playing' || this.phase === 'practice') {
+    } else if (isRidingPhase) {
       const breathRoll = Math.sin(this.elapsedTime * 1.35) * (0.006 + this.swellBoost * 0.012);
       const barrelTilt = this.inBarrel ? 0.042 : 0;
       targetRoll = THREE.MathUtils.clamp(-this.lean * 0.055 + barrelTilt + breathRoll, -0.11, 0.11);
@@ -3036,13 +3105,12 @@ export class SurfEngine {
 
     // Anchor camera height closer to water level during riding so carving high never climbs onto the wave roof
     let camY = sy + offsetY;
-    if (this.phase === 'playing' || this.phase === 'practice') {
+    if (isRidingPhase) {
       if (this.cameraMode === 'barrel') {
-        camY = Math.min(1.65 + sy * 0.55, 4.6);
+        camY = Math.min(1.55 + sy * 0.52, 4.4);
       } else if (this.cameraMode === 'dynamic') {
-        const b = this.barrelVisualBlend;
         const openCamY = Math.min(2.65 + sy * 0.42, 5.0);
-        const barrelCamY = Math.min(1.75 + sy * 0.52, 4.6);
+        const barrelCamY = Math.min(1.65 + sy * 0.50, 4.4);
         camY = THREE.MathUtils.lerp(openCamY, barrelCamY, b);
         if (crowdYBoost > 0) camY = Math.min(camY + crowdYBoost, 5.8);
       } else {
@@ -3054,56 +3122,135 @@ export class SurfEngine {
     }
     this._camTarget.set(lookX, lookY, lookZ);
 
-    // Keep riding camera cleanly on the ocean side of the wall and under any hollow arch (never over the dome)
-    if (this.phase === 'playing' || this.phase === 'practice') {
-      const insideView =
-        this.cameraMode === 'barrel' ||
-        (this.cameraMode === 'dynamic' && this.barrelVisualBlend > 0.35);
+    const insideView =
+      this.cameraMode === 'barrel' ||
+      (this.cameraMode === 'dynamic' && (this.inBarrel || b > 0.2));
 
+    // Keep riding camera cleanly on the ocean side of the wall and centered inside any hollow arch
+    if (isRidingPhase) {
       for (const checkZ of [this._camPos.z, this._camPos.z * 0.5]) {
         prepareWaveRow(checkZ, params, this._camRow);
-        sampleWaveRowPoint(0.52, this._camRow, this._camLipPt);
-        const wallX = this._camLipPt.x;
         sampleWaveRowPoint(0.68, this._camRow, this._camLipPt);
         const crestX = this._camLipPt.x;
+        const wallAtY = sampleFaceXAtY(this._camPos.y + 0.6, this._camRow);
 
         // Always stay on the ocean (-X) side of the concave wall
-        this._camPos.x = Math.min(this._camPos.x, Math.min(wallX - 2.0, crestX - 2.4));
+        this._camPos.x = Math.min(this._camPos.x, Math.min(wallAtY - 1.55, crestX - 2.2));
 
         if (this._camRow.curlOn > 0.35) {
           let ceilY = -Infinity;
           let leftmostX = Infinity;
+          let lipCurtainX = Infinity;
           let tipY = 0;
-          for (const uSample of [0.78, 0.88, 0.98]) {
-            sampleWaveRowPoint(uSample, this._camRow, this._camLipPt);
-            if (this._camLipPt.y > ceilY) ceilY = this._camLipPt.y;
+          for (const uS of [0.76, 0.84, 0.90, 0.96, 1.0]) {
+            sampleWaveRowPoint(uS, this._camRow, this._camLipPt);
+            if (uS <= 0.88 && this._camLipPt.y > ceilY) ceilY = this._camLipPt.y;
             if (this._camLipPt.x < leftmostX) leftmostX = this._camLipPt.x;
-            if (uSample === 0.98) tipY = this._camLipPt.y;
-          }
-
-          if (this._camRow.barrel > 0.38 && this._camRow.collapse < 0.45 && ceilY > 4.6) {
-            this._camPos.y = Math.min(this._camPos.y, Math.max(1.45, ceilY - 1.85));
-            if (insideView) {
-              const minX = leftmostX + 1.6;
-              const maxX = Math.min(wallX - 2.2, crestX - 2.4);
-              if (minX <= maxX) {
-                this._camPos.x = THREE.MathUtils.clamp(this._camPos.x, minX, maxX);
-              }
-            } else if (
-              this._camPos.x < leftmostX + 2.0 &&
-              this._camPos.x > leftmostX - 2.4 &&
-              this._camPos.y > tipY - 0.8
+            if (
+              uS >= 0.86 &&
+              this._camLipPt.y <= this._camPos.y + 2.2 &&
+              this._camLipPt.x < lipCurtainX
             ) {
-              this._camPos.x = Math.min(this._camPos.x, leftmostX - 2.4);
+              lipCurtainX = this._camLipPt.x;
             }
-          } else if (this._camRow.collapse >= 0.45) {
-            this._camPos.x = Math.min(this._camPos.x, leftmostX - 1.8);
+            if (uS === 1.0) tipY = this._camLipPt.y;
           }
+          if (!Number.isFinite(lipCurtainX)) lipCurtainX = leftmostX;
+
+          const tubeRefY = Math.max(
+            this._camRow.seamY + 1.8,
+            Math.min(this._camPos.y, ceilY - 1.6)
+          );
+          const tubeRightWallX = Math.min(
+            sampleFaceXAtY(tubeRefY + 0.5, this._camRow) - 1.4,
+            crestX - 2.2
+          );
+          const isHollow =
+            this._camRow.barrel > 0.35 &&
+            ceilY > 3.8 &&
+            (this.inBarrel || this._camRow.collapse < 0.55);
+
+          if (insideView && isHollow) {
+            const minX = lipCurtainX + 1.4;
+            const maxX = tubeRightWallX;
+            if (minX <= maxX) {
+              if (this.inBarrel || this._camRow.closeK > 0.2 || this._camPos.y > tipY - 0.8) {
+                this._camPos.x = THREE.MathUtils.clamp(this._camPos.x, minX, maxX);
+              } else {
+                this._camPos.x = Math.min(this._camPos.x, maxX);
+              }
+            } else {
+              // Tightly pinched tube: stay safely inside the remaining gap left of the wall
+              this._camPos.x = Math.min(
+                maxX,
+                Math.max(lipCurtainX + 0.65, (lipCurtainX + tubeRightWallX) * 0.5)
+              );
+            }
+            const waterY = sampleWaterSurfaceYAtX(this._camPos.x, this._camRow);
+            const minSafeY = waterY + 1.15;
+            const maxSafeY = Math.max(minSafeY, ceilY - 1.55);
+            this._camPos.y = THREE.MathUtils.clamp(this._camPos.y, minSafeY, maxSafeY);
+          } else if (!insideView) {
+            if (this._camRow.barrel > 0.38 && this._camRow.collapse < 0.45 && ceilY > 4.6) {
+              this._camPos.y = Math.min(this._camPos.y, Math.max(1.5, ceilY - 1.85));
+              if (
+                this._camPos.x < leftmostX + 2.0 &&
+                this._camPos.x > leftmostX - 2.4 &&
+                this._camPos.y > tipY - 0.8
+              ) {
+                this._camPos.x = Math.min(this._camPos.x, leftmostX - 2.4);
+              }
+            } else if (this._camRow.collapse >= 0.45) {
+              this._camPos.x = Math.min(this._camPos.x, leftmostX - 1.8);
+            }
+          }
+        }
+
+        // Per-row water surface floor guard on target camera position
+        const wy = sampleWaterSurfaceYAtX(this._camPos.x, this._camRow);
+        if (this._camPos.y < wy + 1.15) this._camPos.y = wy + 1.15;
+      }
+    }
+
+    const lerpRate = isRidingPhase && insideView ? 7.0 : 4.8;
+    this.camera.position.lerp(this._camPos, Math.min(1, dt * lerpRate));
+
+    // Hard post-lerp wall, closed-lip, and absolute waterline guards on actual camera position
+    prepareWaveRow(this.camera.position.z, params, this._camRow);
+    if (isRidingPhase) {
+      sampleWaveRowPoint(0.68, this._camRow, this._camLipPt);
+      const actualCrestX = this._camLipPt.x;
+      const actualWallX = sampleFaceXAtY(this.camera.position.y + 0.5, this._camRow);
+      const wallLimit = Math.min(actualWallX - 1.15, actualCrestX - 1.85);
+      if (this.camera.position.x > wallLimit) this.camera.position.x = wallLimit;
+
+      if (insideView && this.inBarrel && this._camRow.curlOn > 0.35 && this._camRow.closeK > 0.25) {
+        let leftLipX = Infinity;
+        for (const uS of [0.88, 0.94, 0.98]) {
+          sampleWaveRowPoint(uS, this._camRow, this._camLipPt);
+          if (this._camLipPt.x < leftLipX) leftLipX = this._camLipPt.x;
+        }
+        const minInX = leftLipX + 1.1;
+        const maxInX = Math.min(actualWallX - 1.25, actualCrestX - 1.9);
+        const targetInX =
+          minInX <= maxInX
+            ? minInX
+            : Math.min(maxInX, (leftLipX + actualWallX) * 0.5);
+        if (this.camera.position.x < targetInX) {
+          this.camera.position.x =
+            targetInX - this.camera.position.x > 1.8
+              ? THREE.MathUtils.lerp(this.camera.position.x, targetInX, Math.min(1, dt * 16))
+              : targetInX;
         }
       }
     }
 
-    this.camera.position.lerp(this._camPos, Math.min(1, dt * 4.5));
+    const wyNow = sampleWaterSurfaceYAtX(this.camera.position.x, this._camRow);
+    prepareWaveRow(this.camera.position.z - 0.7, params, this._camRow);
+    const wyAhead = sampleWaterSurfaceYAtX(this.camera.position.x, this._camRow);
+    const minAllowedY = Math.max(wyNow, wyAhead) + 1.05;
+    if (this.camera.position.y < minAllowedY) this.camera.position.y = minAllowedY;
+
     this.camera.lookAt(this._camTarget);
     this.cameraRoll = THREE.MathUtils.lerp(this.cameraRoll, targetRoll, Math.min(1, dt * 5.2));
     this.camera.rotateZ(this.cameraRoll);

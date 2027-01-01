@@ -44,6 +44,8 @@ export function createEnvironment(): EnvironmentVisuals {
       uMidSky: { value: new THREE.Color(0x52c7f5) },
       uHorizon: { value: new THREE.Color(0xc4f5fa) },
       uSunColor: { value: new THREE.Color(0xfff6dc) },
+      uFogColor: { value: new THREE.Color(0x9eeaf5) },
+      uOceanDeep: { value: new THREE.Color(0x077fa1) },
     },
     vertexShader: /* glsl */ `
       varying vec3 vDir;
@@ -58,6 +60,8 @@ export function createEnvironment(): EnvironmentVisuals {
       uniform vec3 uMidSky;
       uniform vec3 uHorizon;
       uniform vec3 uSunColor;
+      uniform vec3 uFogColor;
+      uniform vec3 uOceanDeep;
       varying vec3 vDir;
       void main() {
         float h = clamp(vDir.y, 0.0, 1.0);
@@ -70,8 +74,15 @@ export function createEnvironment(): EnvironmentVisuals {
         col += uSunColor * pow(sunAmt, 14.0) * 0.45;
         col = mix(col, vec3(1.0, 0.99, 0.92), smoothstep(0.996, 0.999, sunAmt));
 
-        // Soft warm glow right along horizon
-        col += uSunColor * exp(-h * 10.5) * 0.24;
+        // Soft warm glow right along horizon (confined to horizon/upper sky)
+        col += uSunColor * exp(-abs(vDir.y) * 12.0) * smoothstep(-0.06, 0.02, vDir.y) * 0.24;
+
+        // Smooth below-horizon ocean fallback past far mesh bounds
+        if (vDir.y < 0.0) {
+          float below = smoothstep(0.0, -0.22, vDir.y);
+          vec3 farOcean = mix(uFogColor, uOceanDeep * vec3(0.68, 0.88, 1.08), below);
+          col = mix(uFogColor, farOcean, smoothstep(0.0, -0.04, vDir.y));
+        }
 
         gl_FragColor = vec4(col, 1.0);
       }
@@ -363,6 +374,8 @@ export function createEnvironment(): EnvironmentVisuals {
     skyMat.uniforms.uMidSky.value.copy(theme.skyMid);
     skyMat.uniforms.uHorizon.value.copy(theme.skyHorizon);
     skyMat.uniforms.uSunColor.value.copy(theme.sunColor);
+    skyMat.uniforms.uFogColor.value.copy(theme.fogColor);
+    skyMat.uniforms.uOceanDeep.value.copy(theme.waveDeep);
     cloudMat.emissive.copy(theme.cloudTint);
 
     for (const c of clouds) {
