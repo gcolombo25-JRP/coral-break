@@ -155,6 +155,19 @@ const BEAK_RED_SPOT: readonly [number, number, number] = [0.88, 0.19, 0.14];
 const EYE_DARK: readonly [number, number, number] = [0.05, 0.07, 0.10];
 const FOOT_ORANGE: readonly [number, number, number] = [0.94, 0.56, 0.15];
 const LEG_ORANGE: readonly [number, number, number] = [0.90, 0.50, 0.14];
+// Dolphin-style countershading: deep blue back -> pale belly (mirrors lagoon dolphin 0x2c6f91 -> 0xe6f6fc)
+const DOLPHIN_BLUE: readonly [number, number, number] = [0.09, 0.24, 0.34];
+const DOLPHIN_MID: readonly [number, number, number] = [0.30, 0.52, 0.64];
+const DOLPHIN_BELLY: readonly [number, number, number] = [0.90, 0.96, 0.99];
+
+function mixCol(
+  a: readonly [number, number, number],
+  c: readonly [number, number, number],
+  t: number,
+): [number, number, number] {
+  const k = Math.min(1, Math.max(0, t));
+  return [a[0] + (c[0] - a[0]) * k, a[1] + (c[1] - a[1]) * k, a[2] + (c[2] - a[2]) * k];
+}
 
 function buildWing(b: GeomBuilder, side: -1 | 1): void {
   // 8 span stations from shoulder (0.12) through carpal wrist (0.58) to notched primary tip (1.32)
@@ -335,14 +348,17 @@ function buildTail(b: GeomBuilder): void {
       0.35 + cosA * len - sinA * halfW,
     ];
 
-    const baseCol = Math.abs(span) > 0.7 ? SOFT_WHITE : WHITE;
+    const centre = 1 - Math.abs(span); // centre feathers darker
+    const root = mixCol(DOLPHIN_BELLY, DOLPHIN_MID, 0.35);
+    const tip = mixCol(DOLPHIN_MID, DOLPHIN_BLUE, 0.35 + 0.65 * centre);
+    const belly = mixCol(DOLPHIN_BELLY, DOLPHIN_MID, 0.25);
     const meta: [number, number, number, number] = [3, span, 0, 0];
-    // Top face (+Y)
-    pushTri(b, r0L, r1L, r0R, baseCol, WHITE, baseCol, meta, meta, meta);
-    pushTri(b, r0R, r1L, r1R, baseCol, WHITE, WHITE, meta, meta, meta);
-    // Bottom face (-Y)
-    pushTri(b, r0L, r0R, r1L, SOFT_WHITE, SOFT_WHITE, WHITE, meta, meta, meta);
-    pushTri(b, r0R, r1R, r1L, SOFT_WHITE, WHITE, WHITE, meta, meta, meta);
+    // Top face (+Y): pale root -> blue tip
+    pushTri(b, r0L, r1L, r0R, root, tip, root, meta, meta, meta);
+    pushTri(b, r0R, r1L, r1R, root, tip, tip, meta, meta, meta);
+    // Bottom face (-Y): pale belly tone
+    pushTri(b, r0L, r0R, r1L, DOLPHIN_BELLY, DOLPHIN_BELLY, belly, meta, meta, meta);
+    pushTri(b, r0R, r1R, r1L, DOLPHIN_BELLY, belly, belly, meta, meta, meta);
   }
 }
 
@@ -356,7 +372,13 @@ function buildLegAndFoot(b: GeomBuilder, side: -1 | 1): void {
   const shin = new THREE.CylinderGeometry(0.014, 0.012, 0.21, 5);
   shin.rotateX(0.18);
   shin.translate(hx, hy - 0.10, hz - 0.015);
-  appendGeometry(b, shin, 4, () => LEG_ORANGE, () => side);
+  appendGeometry(
+    b,
+    shin,
+    4,
+    (_x, y) => mixCol(DOLPHIN_MID, LEG_ORANGE, (hy - 0.05 - y) / 0.18),
+    () => side,
+  );
 
   // 3-toed webbed foot pad extending toward -Z (tucks backward cleanly under tail when rotated -1.28 rad around X)
   const fy = hy - 0.205;
@@ -366,11 +388,13 @@ function buildLegAndFoot(b: GeomBuilder, side: -1 | 1): void {
   const toeM: [number, number, number] = [hx, fy - 0.01, fz - 0.115];
   const toeR: [number, number, number] = [hx + 0.048, fy - 0.008, fz - 0.095];
 
-  pushTri(b, heel, toeL, toeM, FOOT_ORANGE, FOOT_ORANGE, FOOT_ORANGE, meta, meta, meta);
-  pushTri(b, heel, toeM, toeR, FOOT_ORANGE, FOOT_ORANGE, FOOT_ORANGE, meta, meta, meta);
-  // Underside so visible from below
-  pushTri(b, heel, toeM, toeL, FOOT_ORANGE, FOOT_ORANGE, FOOT_ORANGE, meta, meta, meta);
-  pushTri(b, heel, toeR, toeM, FOOT_ORANGE, FOOT_ORANGE, FOOT_ORANGE, meta, meta, meta);
+  const webTip = mixCol(FOOT_ORANGE, DOLPHIN_BLUE, 0.6);
+  const webPale = mixCol(FOOT_ORANGE, DOLPHIN_BELLY, 0.45);
+  pushTri(b, heel, toeL, toeM, FOOT_ORANGE, webTip, webTip, meta, meta, meta);
+  pushTri(b, heel, toeM, toeR, FOOT_ORANGE, webTip, webTip, meta, meta, meta);
+  // Underside so visible from below (pale like dolphin belly)
+  pushTri(b, heel, toeM, toeL, webPale, webPale, webPale, meta, meta, meta);
+  pushTri(b, heel, toeR, toeM, webPale, webPale, webPale, meta, meta, meta);
 }
 
 /**
@@ -435,7 +459,12 @@ function buildSeagullGeometry(): { geometry: THREE.BufferGeometry; triangleCount
   headGeo.rotateX(-Math.PI / 2);
   headGeo.scale(0.92, 0.94, 1.05);
   headGeo.translate(0, 0.145, -0.45);
-  appendGeometry(b, headGeo, 1, (_x, y, _z, _nx, ny) => (ny > 0.65 && y > 0.22 ? SOFT_WHITE : WHITE));
+  appendGeometry(b, headGeo, 1, (_x, y, _z, _nx, ny) => {
+    // Hood: blue crown fading smoothly through mid-blue to pale cheeks/throat
+    const dorsal = Math.min(1, Math.max(0, (ny - 0.15) / 0.6)) * Math.min(1, Math.max(0, (y - 0.12) / 0.09));
+    const mid = mixCol(DOLPHIN_BELLY, DOLPHIN_MID, dorsal * 1.6);
+    return mixCol(mid, DOLPHIN_BLUE, (dorsal - 0.5) * 2);
+  });
 
   // Upper mandible (hooked yellow beak)
   const upperBeak = new THREE.ConeGeometry(0.036, 0.22, 6);

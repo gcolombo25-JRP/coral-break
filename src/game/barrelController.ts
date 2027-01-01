@@ -76,6 +76,7 @@ export interface BarrelStepOutput {
   peelLerp: number;
   barrelPhase: number;
   barrelPinch: number;
+  barrelClose: number;
   barrelSpit: number;
   barrelCeilingRib: number;
   holdSeconds: number;
@@ -113,6 +114,9 @@ export class BarrelController {
   private peelZCursor = 10;
   private barrelPhase = 0;
   private barrelPinch = 0;
+  private barrelClose = 0;
+  private closeLevel = 0.5;
+  private fullWrap = false;
   private barrelSpit = 0;
   private barrelCeilingRib = 0.7;
 
@@ -139,6 +143,9 @@ export class BarrelController {
     this.peelZCursor = 10;
     this.barrelPhase = 0;
     this.barrelPinch = 0;
+    this.barrelClose = 0;
+    this.closeLevel = 0.5;
+    this.fullWrap = false;
     this.barrelSpit = 0;
     this.barrelCeilingRib = 0.65;
     this.nextSectionHint = 'peeling';
@@ -150,6 +157,10 @@ export class BarrelController {
 
   public getSubPhase(): BarrelSubPhase {
     return this.subPhase;
+  }
+
+  public isFullWrap(): boolean {
+    return this.fullWrap;
   }
 
   public getLengthClass(): BarrelLengthClass {
@@ -202,6 +213,13 @@ export class BarrelController {
       }
       this.phaseDuration = 1.2 + rng() * 0.65;
     }
+
+    // Wrap style: ~half of barrels curl all the way over and land on the water (closed tube)
+    const fullWrapChance =
+      this.archetype === 'heavy_clamp' ? 0.7 : this.archetype === 'double_up' ? 0.55 : 0.45;
+    this.fullWrap = rng() < fullWrapChance;
+    this.closeLevel = this.fullWrap ? 0.86 + rng() * 0.14 : 0.16 + rng() * 0.3;
+    this.barrelClose = 0;
 
     this.nextSectionHint =
       this.exitKind === 'clamp_spit'
@@ -280,7 +298,9 @@ export class BarrelController {
       out.targetLipWrap = 0.6;
       out.peelLerp = 1.1;
       out.barrelPhase = this.barrelPhase;
+      this.barrelClose = Math.max(0, this.barrelClose - dt * 1.6);
       out.barrelPinch = this.barrelPinch;
+      out.barrelClose = this.barrelClose;
       out.barrelSpit = this.barrelSpit;
       out.barrelCeilingRib = this.barrelCeilingRib;
       out.holdSeconds = this.holdSeconds;
@@ -297,6 +317,7 @@ export class BarrelController {
     let targetCollapse = 0.72;
     let targetLipWrap = 1.12;
     let peelLerp = 1.45;
+    let targetClose = 0;
 
     if (this.subPhase === 'forming') {
       this.phaseTimer -= dt;
@@ -306,6 +327,7 @@ export class BarrelController {
       targetCollapse = lerp(0.38, 0.7, progress);
       targetLipWrap = lerp(0.55, 1.12, progress);
       peelLerp = 1.5;
+      targetClose = this.closeLevel * (0.25 + 0.6 * progress);
 
       this.barrelPhase = lerp(0.25, 0.88, progress);
       this.barrelPinch = 0.05;
@@ -329,6 +351,7 @@ export class BarrelController {
       targetCollapse = clamp(0.72 + breathA * 0.08, 0.62, 0.84);
       targetLipWrap = clamp(1.08 + breathA * 0.09 + breathB * 0.04, 0.94, 1.2);
       peelLerp = 1.35;
+      targetClose = this.closeLevel + breathA * 0.05;
 
       this.barrelPhase = lerp(this.barrelPhase, 0.94 + breathA * 0.06, Math.min(1, dt * 3.0));
       this.barrelPinch = clamp(0.14 + (breathA * 0.5 + 0.5) * 0.12, 0.04, 0.28);
@@ -368,6 +391,9 @@ export class BarrelController {
       targetCollapse = lerp(0.76, 0.88, progress);
       targetLipWrap = 1.22;
       peelLerp = 1.8;
+      targetClose = this.fullWrap
+        ? lerp(this.closeLevel, 1.0, progress)
+        : this.closeLevel + 0.3 * progress;
       this.peelZCursor = lerp(this.peelZCursor, targetPeelZ, Math.min(1, dt * peelLerp));
 
       if (this.phaseTimer <= 0) {
@@ -403,6 +429,7 @@ export class BarrelController {
       targetCollapse = 0.62;
       targetLipWrap = 1.16;
       peelLerp = 1.5;
+      targetClose = this.closeLevel * 0.55;
       this.peelZCursor = lerp(this.peelZCursor, targetPeelZ, Math.min(1, dt * peelLerp));
 
       if (this.phaseTimer <= 0) {
@@ -433,6 +460,7 @@ export class BarrelController {
         targetCollapse = lerp(0.86, 1.0, progress);
         targetLipWrap = lerp(1.18, 0.86, progress);
         peelLerp = 0;
+        targetClose = 1.0;
         this.nextSectionHint = 'closeout';
       } else {
         this.barrelPinch = lerp(this.barrelPinch, 0.0, Math.min(1, dt * 3.0));
@@ -443,6 +471,7 @@ export class BarrelController {
         targetCollapse = lerp(0.62, 0.42, progress);
         targetLipWrap = lerp(1.05, 0.32, progress);
         peelLerp = 1.25;
+        targetClose = lerp(this.closeLevel, 0, progress);
         this.peelZCursor = lerp(this.peelZCursor, targetPeelZ, Math.min(1, dt * peelLerp));
       }
 
@@ -464,7 +493,9 @@ export class BarrelController {
     out.targetLipWrap = targetLipWrap;
     out.peelLerp = peelLerp;
     out.barrelPhase = this.barrelPhase;
+    this.barrelClose = lerp(this.barrelClose, clamp(targetClose, 0, 1), Math.min(1, dt * 2.4));
     out.barrelPinch = this.barrelPinch;
+    out.barrelClose = this.barrelClose;
     out.barrelSpit = this.barrelSpit;
     out.barrelCeilingRib = this.barrelCeilingRib;
     out.holdSeconds = this.holdSeconds;

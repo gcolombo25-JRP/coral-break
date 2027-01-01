@@ -188,6 +188,7 @@ export class SurfEngine {
   private waveLifeFoam = 1.0;
   private barrelPhase = 0;
   private barrelPinch = 0;
+  private barrelClose = 0;
   private barrelSpit = 0;
   private barrelCeilingRib = 0.7;
   private barrelHoldSeconds = 0;
@@ -263,6 +264,7 @@ export class SurfEngine {
     peelLerp: 1.25,
     barrelPhase: 0,
     barrelPinch: 0,
+    barrelClose: 0,
     barrelSpit: 0,
     barrelCeilingRib: 0.7,
     holdSeconds: 0,
@@ -293,6 +295,7 @@ export class SurfEngine {
     archRx: 2.0,
     archRy: 0.6,
     phiMax: Math.PI * 0.5,
+    closeK: 0,
     faceMod: 1,
   };
   private _camLipPt = new THREE.Vector3();
@@ -643,6 +646,7 @@ export class SurfEngine {
     this._waveParams.lifeFoam = THREE.MathUtils.clamp(this.waveLifeFoam, 0, 1);
     this._waveParams.barrelPhase = THREE.MathUtils.clamp(this.barrelPhase, 0, 1);
     this._waveParams.barrelPinch = THREE.MathUtils.clamp(this.barrelPinch, 0, 1);
+    this._waveParams.barrelClose = THREE.MathUtils.clamp(this.barrelClose, 0, 1);
     this._waveParams.barrelSpit = THREE.MathUtils.clamp(this.barrelSpit, 0, 1);
     this._waveParams.barrelCeilingRib = THREE.MathUtils.clamp(this.barrelCeilingRib, 0, 1);
     return this._waveParams;
@@ -719,6 +723,7 @@ export class SurfEngine {
     this.waveLifeFoam = 1.0;
     this.barrelPhase = 0;
     this.barrelPinch = 0;
+    this.barrelClose = 0;
     this.barrelSpit = 0;
     this.barrelCeilingRib = 0.7;
     this.barrelHoldSeconds = 0;
@@ -807,6 +812,7 @@ export class SurfEngine {
     this.waveLifeFoam = 1.0;
     this.barrelPhase = 0;
     this.barrelPinch = 0;
+    this.barrelClose = 0;
     this.barrelSpit = 0;
     this.barrelCeilingRib = 0.7;
     this.barrelHoldSeconds = 0;
@@ -871,6 +877,7 @@ export class SurfEngine {
     this.waveLifeFoam = 1.0;
     this.barrelPhase = 0;
     this.barrelPinch = 0;
+    this.barrelClose = 0;
     this.barrelSpit = 0;
     this.barrelCeilingRib = 0.7;
     this.barrelHoldSeconds = 0;
@@ -1553,6 +1560,7 @@ export class SurfEngine {
       this.waveLifeFoam = THREE.MathUtils.damp(this.waveLifeFoam, 1.0, 2.5, dt);
       this.barrelPhase = THREE.MathUtils.damp(this.barrelPhase, 0.25, 2.0, dt);
       this.barrelPinch = THREE.MathUtils.damp(this.barrelPinch, 0.0, 2.5, dt);
+      this.barrelClose = THREE.MathUtils.damp(this.barrelClose, 0.0, 2.5, dt);
       this.barrelSpit = Math.max(0, this.barrelSpit - dt * 1.6);
       this.barrelSubPhase = 'none';
       this.barrelHoldSeconds = 0;
@@ -1649,6 +1657,7 @@ export class SurfEngine {
       this.waveLifeFoam = THREE.MathUtils.damp(this.waveLifeFoam, 0.55, 1.2, dt);
       this.barrelPhase = THREE.MathUtils.damp(this.barrelPhase, 0.0, 2.0, dt);
       this.barrelPinch = THREE.MathUtils.damp(this.barrelPinch, 0.0, 2.0, dt);
+      this.barrelClose = THREE.MathUtils.damp(this.barrelClose, 0.0, 2.0, dt);
       this.barrelSpit = Math.max(0, this.barrelSpit - dt * 1.6);
       this.barrelSubPhase = 'none';
     }
@@ -1702,6 +1711,7 @@ export class SurfEngine {
         }
         this.barrelPhase = bOut.barrelPhase;
         this.barrelPinch = bOut.barrelPinch;
+        this.barrelClose = bOut.barrelClose;
         this.barrelSpit = bOut.barrelSpit;
         this.barrelCeilingRib = bOut.barrelCeilingRib;
         this.barrelHoldSeconds = bOut.holdSeconds;
@@ -1735,6 +1745,7 @@ export class SurfEngine {
         // Decay residual barrel signals cleanly outside the barrel section
         this.barrelPhase = THREE.MathUtils.damp(this.barrelPhase, 0.0, 2.2, dt);
         this.barrelPinch = THREE.MathUtils.damp(this.barrelPinch, 0.0, 2.6, dt);
+        this.barrelClose = THREE.MathUtils.damp(this.barrelClose, 0.0, 3.2, dt);
         this.barrelSpit = Math.max(0, this.barrelSpit - dt * 1.65);
         this.barrelCeilingRib = THREE.MathUtils.damp(this.barrelCeilingRib, 0.65, 1.5, dt);
         this.barrelSubPhase = 'none';

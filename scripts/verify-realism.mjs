@@ -145,8 +145,11 @@ async function main() {
       subPhase: 'none', archetype: 'classic_tube', lengthClass: 'long', active: false, completed: false,
       nextSectionHint: 'peeling', targetPeelZ: 0, targetPeelWidth: 12, targetEnergy: 1,
       targetCollapse: 0.7, targetLipWrap: 0.6, peelLerp: 1, barrelPhase: 0, barrelPinch: 0,
-      barrelSpit: 0, barrelCeilingRib: 0.7, holdSeconds: 0, spitTriggered: false, reopenTriggered: false,
+      barrelSpit: 0, barrelCeilingRib: 0.7, holdSeconds: 0, spitTriggered: false, reopenTriggered: false, barrelClose: 0,
     };
+    let fullWrapRuns = 0;
+    let fullWrapReached = 0;
+    let partialOverflow = 0;
 
     for (let r = 0; r < 500; r++) {
       const waveSet = 1 + (r % 4);
@@ -154,6 +157,7 @@ async function main() {
       ctrl.start(waveSet, swellBoost, 10, rng);
       let elapsed = 0;
       let completed = false;
+      let maxClose = 0;
       for (let step = 0; step < 30 * 30; step++) {
         const dt = 1 / 30;
         elapsed += dt;
@@ -163,6 +167,7 @@ async function main() {
           rng
         );
         archs.add(bOut.archetype);
+        if (bOut.barrelClose > maxClose) maxClose = bOut.barrelClose;
         assert.ok(Number.isFinite(bOut.barrelPinch) && Number.isFinite(bOut.targetPeelZ), 'finite barrel out');
         if (bOut.reopenTriggered) sawReopen = true;
         if (bOut.spitTriggered) sawSpit = true;
@@ -172,6 +177,10 @@ async function main() {
         }
       }
       assert.ok(completed, `barrel run ${r} did not complete within 30s`);
+      if (ctrl.isFullWrap()) {
+        fullWrapRuns++;
+        if (maxClose >= 0.8) fullWrapReached++;
+      } else if (maxClose > 0.9) partialOverflow++;
       assert.equal(bOut.lengthClass, ctrl.getLengthClass(), 'lengthClass mismatch');
       if (bOut.lengthClass === 'long') {
         longCount++;
@@ -194,6 +203,10 @@ async function main() {
     assert.ok(longMean > 6.5, `expected longMean > 6.5, got ${longMean.toFixed(2)}`);
     assert.ok(maxShortHold < 4.5, `expected maxShortHold < 4.5, got ${maxShortHold.toFixed(2)}`);
     assert.ok(minLongHold >= 5.0, `expected minLongHold >= 5.0, got ${minLongHold.toFixed(2)}`);
+    const fwRatio = fullWrapRuns / 500;
+    assert.ok(fwRatio >= 0.35 && fwRatio <= 0.7, `expected fullWrap ratio 0.35-0.7, got ${fwRatio.toFixed(3)}`);
+    assert.ok(fullWrapReached / Math.max(1, fullWrapRuns) > 0.6, `fullWrap barrels should reach barrelClose>=0.8 (${fullWrapReached}/${fullWrapRuns})`);
+    console.log(`fullWrap ratio ${fwRatio.toFixed(3)}, reached>=0.8: ${fullWrapReached}/${fullWrapRuns}, partial>0.9: ${partialOverflow}`);
     assert.ok(sawReopen, 'expected reopening to trigger');
     assert.ok(sawSpit, 'expected spitTriggered to fire');
 

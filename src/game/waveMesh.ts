@@ -85,6 +85,7 @@ const WAVE_CORE_GLSL = /* glsl */ `
   uniform float uLipWrapScale;
   uniform float uLifeAmp;
   uniform float uBarrelPinch;
+  uniform float uBarrelClose;
 
   ${SHARED_SWELL_GLSL}
 
@@ -128,6 +129,7 @@ const WAVE_CORE_GLSL = /* glsl */ `
     float archRx;
     float archRy;
     float phiMax;
+    float closeK;
     float faceMod;
   };
 
@@ -226,7 +228,9 @@ const WAVE_CORE_GLSL = /* glsl */ `
     float rawArchRy = mix(0.40, 3.25, clamp(r.barrel * 0.78 + r.jack * 0.24, 0.0, 1.05)) * (1.0 - r.collapse * 0.86) + r.surge * 0.22;
     r.archRy = rawArchRy * r.env * (1.0 - safePinch * 0.30);
     float phiBase = PI * mix(0.10, 1.36, clamp(r.lipWrap, 0.0, 1.15));
-    r.phiMax = mix(phiBase, PI * 0.82, smoothstep(0.25, 0.92, r.collapse));
+    r.closeK = clamp(uBarrelClose, 0.0, 1.0) * smoothstep(0.35, 0.9, r.lipWrap) * (1.0 - smoothstep(0.25, 0.92, r.collapse));
+    float phiWrapped = max(phiBase, mix(phiBase, PI * 1.58, r.closeK));
+    r.phiMax = mix(phiWrapped, PI * 0.82, smoothstep(0.25, 0.92, r.collapse));
     r.faceMod = 0.52 + 0.48 * (1.0 - min(r.barrel, 1.0) * 0.22);
     return r;
   }
@@ -266,8 +270,8 @@ const WAVE_CORE_GLSL = /* glsl */ `
       float phi = t * r.phiMax;
       float phiC = min(phi, PI);
       float ex = max(0.0, phi - PI);
-      float arcX = 1.0 - cos(phiC) + 0.28 * ex * ex;
-      float arcY = sin(phiC) - ex - 0.28 * ex * ex;
+      float arcX = 1.0 - cos(phiC) + (0.28 - 0.14 * r.closeK) * ex * ex;
+      float arcY = sin(phiC) - ex * (1.0 + 0.6 * r.closeK) - 0.28 * ex * ex;
 
       float boreSlide = r.collapse * t * 3.8;
       float boreDrop = r.collapse * (0.25 + t * 2.15) * env;
@@ -1024,6 +1028,7 @@ export function createWaveVisuals(opts?: { allowLipDiscard?: boolean }): WaveVis
       uLifeFoam: { value: 1.0 },
       uBarrelPhase: { value: 0.0 },
       uBarrelPinch: { value: 0.0 },
+      uBarrelClose: { value: 0.0 },
       uBarrelSpit: { value: 0.0 },
       uBarrelCeilingRib: { value: 0.7 },
       uDetailScale: { value: 1.0 },
@@ -1154,6 +1159,7 @@ export function createWaveVisuals(opts?: { allowLipDiscard?: boolean }): WaveVis
         uLifeAmp: { value: 1.0 },
         uLifeFoam: { value: 1.0 },
         uBarrelPinch: { value: 0.0 },
+        uBarrelClose: { value: 0.0 },
         uSeamX: { value: WAVE_SEAM_X },
         uSwell: { value: swellUniform },
         uSwellMeta: { value: swellMetaUniform },
@@ -1378,6 +1384,7 @@ export function createWaveVisuals(opts?: { allowLipDiscard?: boolean }): WaveVis
     mat.uniforms.uLifeAmp.value = lifeAmp;
     mat.uniforms.uLifeFoam.value = lifeFoam;
     mat.uniforms.uBarrelPinch.value = barrelPinch;
+    mat.uniforms.uBarrelClose.value = params.barrelClose ?? 0.0;
     mat.uniforms.uWaveHeight.value = params.waveHeight;
     mat.uniforms.uBarrelStrength.value = params.barrelStrength;
     mat.uniforms.uPeelZ.value = params.peelZ ?? 9.0;
@@ -1412,6 +1419,7 @@ export function createWaveVisuals(opts?: { allowLipDiscard?: boolean }): WaveVis
     waveMaterial.uniforms.uLifeFoam.value = lifeFoam;
     waveMaterial.uniforms.uBarrelPhase.value = barrelPhase;
     waveMaterial.uniforms.uBarrelPinch.value = barrelPinch;
+    waveMaterial.uniforms.uBarrelClose.value = params.barrelClose ?? 0.0;
     waveMaterial.uniforms.uBarrelSpit.value = barrelSpit;
     waveMaterial.uniforms.uBarrelCeilingRib.value = barrelCeilingRib;
     waveMaterial.uniforms.uWaveHeight.value = params.waveHeight;

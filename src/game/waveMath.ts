@@ -25,6 +25,7 @@ export interface WaveEvalParams {
   lifeFoam?: number;         // 0..1 foam persistence envelope (1 = intact, 0 = lacy erosion complete)
   barrelPhase?: number;      // 0..1 barrel hood openness/presence intensity
   barrelPinch?: number;      // 0..1 clamping pressure narrowing the barrel tube
+  barrelClose?: number;      // 0..1 lip fully wraps down & lands on the water (closed tube)
   barrelSpit?: number;       // 0..1 decaying pressurized blowout glow pulse
   barrelCeilingRib?: number; // 0..1 interior suction-rib & chandelier emphasis
 }
@@ -86,6 +87,7 @@ export interface WaveRowCache {
   archRx: number;
   archRy: number;
   phiMax: number;
+  closeK: number;
   faceMod: number;
 }
 
@@ -328,6 +330,7 @@ export function prepareWaveRow(
     sectionEnergy = 1.0,
     lifeAmp = 1.0,
     barrelPinch = 0.0,
+    barrelClose = 0.0,
   } = params;
   const worldZ = z - travelDist;
   const safeLifeAmp = THREE.MathUtils.clamp(lifeAmp, 0, 1);
@@ -397,8 +400,14 @@ export function prepareWaveRow(
     surge * 0.22;
   const archRy = rawArchRy * env * (1.0 - safePinch * 0.30);
   const phiBase = Math.PI * THREE.MathUtils.lerp(0.10, 1.36, THREE.MathUtils.clamp(lipWrap, 0, 1.15));
+  // Full wrap: lip keeps curling down until it lands on the water (closed tube), only in the hollow wrap zone
+  const closeK =
+    THREE.MathUtils.clamp(barrelClose, 0, 1) *
+    THREE.MathUtils.smoothstep(lipWrap, 0.35, 0.9) *
+    (1.0 - THREE.MathUtils.smoothstep(collapse, 0.25, 0.92));
+  const phiWrapped = Math.max(phiBase, THREE.MathUtils.lerp(phiBase, Math.PI * 1.58, closeK));
   const phiMax = THREE.MathUtils.lerp(
-    phiBase,
+    phiWrapped,
     Math.PI * 0.82,
     THREE.MathUtils.smoothstep(collapse, 0.25, 0.92)
   );
@@ -426,6 +435,7 @@ export function prepareWaveRow(
   out.archRx = archRx;
   out.archRy = archRy;
   out.phiMax = phiMax;
+  out.closeK = closeK;
   out.faceMod = 0.52 + 0.48 * (1 - Math.min(bf, 1) * 0.22);
 
   return out;
@@ -481,8 +491,8 @@ export function sampleWaveRowPoint(
     const phi = t * row.phiMax;
     const phiC = Math.min(phi, Math.PI);
     const ex = Math.max(0, phi - Math.PI);
-    const arcX = 1.0 - Math.cos(phiC) + 0.28 * ex * ex;
-    const arcY = Math.sin(phiC) - ex - 0.28 * ex * ex;
+    const arcX = 1.0 - Math.cos(phiC) + (0.28 - 0.14 * row.closeK) * ex * ex;
+    const arcY = Math.sin(phiC) - ex * (1.0 + 0.6 * row.closeK) - 0.28 * ex * ex;
 
     const boreSlide = row.collapse * t * 3.8;
     const boreDrop = row.collapse * (0.25 + t * 2.15) * env;
@@ -526,6 +536,7 @@ const _sharedRow: WaveRowCache = {
   archRx: 2.0,
   archRy: 0.6,
   phiMax: Math.PI * 0.5,
+  closeK: 0,
   faceMod: 1,
 };
 
