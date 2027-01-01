@@ -141,6 +141,7 @@ export class SurfEngine {
   // Barrel tracking
   private inBarrel = false;
   private wasInBarrel = false;
+  private barrelVisualBlend = 0;
   private barrelProgress = 0;
   private barrelScoreAcc = 0;
   private inPocketSweetSpot = false;
@@ -447,6 +448,7 @@ export class SurfEngine {
 
     this.inBarrel = false;
     this.wasInBarrel = false;
+    this.barrelVisualBlend = 0;
     this.barrelProgress = 0;
     this.barrelScoreAcc = 0;
     this.inPocketSweetSpot = false;
@@ -533,6 +535,7 @@ export class SurfEngine {
 
     this.inBarrel = false;
     this.wasInBarrel = false;
+    this.barrelVisualBlend = 0;
     this.barrelProgress = 0;
     this.invulnTimer = 0;
     this.wipeoutFlashTimer = 0;
@@ -587,6 +590,7 @@ export class SurfEngine {
     this.clearEntities();
     this.inBarrel = false;
     this.wasInBarrel = false;
+    this.barrelVisualBlend = 0;
     this.barrelProgress = 0;
     this.swellPhase = 'calm';
     this.swellTimer = BIG_SWELL_FIRST_DELAY;
@@ -1630,7 +1634,10 @@ export class SurfEngine {
     const waveParams = this.getWaveParams();
 
     // Update 3D wave geometry, volumetric foam, sky, dolphins & wake trail
-    this.waveVisuals.update(waveParams, this.currentTheme);
+    const barrelTarget = this.inBarrel ? 1 : 0;
+    this.barrelVisualBlend = THREE.MathUtils.lerp(this.barrelVisualBlend, barrelTarget, Math.min(1, dt * 4.5));
+    this.renderer.toneMappingExposure = 1.08 - this.barrelVisualBlend * 0.14;
+    this.waveVisuals.update(waveParams, this.currentTheme, this.barrelVisualBlend);
     this.environment.update(this.elapsedTime, dt, this.speed, this.currentTheme);
     this.wakeTrail.update({
       u: this.surferU,

@@ -68,20 +68,27 @@ button {
   height: 100%;
 }
 
-/* Soft edge tint when inside the barrel for extra immersion */
+/* Deep emerald tunnel rim + warm coral-gold sunset exit aperture when inside the barrel */
 .barrel-vignette {
   position: absolute;
   inset: 0;
   z-index: 2;
   pointer-events: none;
   opacity: 0;
-  transition: opacity 0.25s ease;
-  background: radial-gradient(
-    ellipse at 52% 48%,
-    rgba(255, 255, 255, 0) 42%,
-    rgba(0, 179, 170, 0.22) 76%,
-    rgba(3, 86, 102, 0.42) 100%
-  );
+  transition: opacity 0.28s ease;
+  background:
+    radial-gradient(
+      ellipse at 52% 45%,
+      rgba(255, 200, 132, 0.24) 0%,
+      rgba(255, 120, 76, 0.11) 20%,
+      rgba(255, 255, 255, 0) 42%
+    ),
+    radial-gradient(
+      ellipse at 50% 48%,
+      rgba(255, 255, 255, 0) 34%,
+      rgba(3, 98, 114, 0.34) 68%,
+      rgba(1, 32, 46, 0.66) 100%
+    );
 }
 
 .barrel-vignette.active {

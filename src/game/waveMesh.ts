@@ -26,7 +26,7 @@ export interface WaveVisuals {
   group: THREE.Group;
   waveMesh: THREE.Mesh;
   outerOcean: THREE.Mesh;
-  update: (params: WaveEvalParams, theme: AtmosphereTheme) => void;
+  update: (params: WaveEvalParams, theme: AtmosphereTheme, inBarrelBlend?: number) => void;
   dispose: () => void;
 }
 
@@ -276,6 +276,7 @@ const WAVE_FRAGMENT_SHADER = /* glsl */ `
   uniform float uTime;
   uniform float uTravel;
   uniform float uSwellBoost;
+  uniform float uBarrelBlend;
   uniform vec3 uSunDir;
   uniform vec3 uSunColor;
   uniform vec3 uSkyZenith;
@@ -391,24 +392,35 @@ const WAVE_FRAGMENT_SHADER = /* glsl */ `
       waterBody += uMintColor * pow(fineLines, 5.0) * 0.05 * ribMask * detailFade;
     }
 
-    // Clean deep-barrel interior depth (rich sapphire/emerald shade inside the tube)
-    float pocketDepth = smoothstep(0.20, 0.64, u) * vBarrel * (1.0 - smoothstep(0.70, 0.92, u));
-    waterBody = mix(waterBody, uDeepColor * vec3(0.36, 0.68, 0.88), pocketDepth * 0.46);
+    // Clean deep-barrel interior depth (moody sapphire/emerald tunnel contrasted against sunset exit)
+    float pocketDepth = smoothstep(0.16, 0.56, u) * vBarrel * (1.0 - smoothstep(0.76, 0.98, u));
+    float tubeContrast = 0.46 + 0.36 * uBarrelBlend;
+    waterBody = mix(waterBody, uDeepColor * vec3(0.14, 0.36, 0.56), pocketDepth * tubeContrast);
 
-    // 4. Sky mirror reflection + glare-clamped dual-lobe sun specular
+    // Vivid coral-gold sunset bounce streaming forward from the barrel exit mouth (-Z)
+    float downTube = smoothstep(4.0, -28.0, worldZ);
+    float innerArch = smoothstep(0.22, 0.78, u) * (1.0 - smoothstep(0.84, 1.0, u)) * vBarrel;
+    vec3 warmExitTint = mix(uSunColor, vec3(1.0, 0.54, 0.24), 0.62);
+    float exitBackGlow = downTube * innerArch * (0.12 + 0.56 * uBarrelBlend);
+    waterBody += warmExitTint * exitBackGlow;
+
+    // 4. Sky mirror reflection + glare-clamped dual-lobe sun specular (dim harsh sky glare inside shaded tube)
     float ndl = max(0.0, dot(N, L));
     vec3 skyRefl = sampleSky(R);
     vec3 liquidColor = waterBody * (0.76 + 0.28 * ndl);
-    liquidColor = mix(liquidColor, skyRefl, clamp(fresnel * 0.54 * glassyMask, 0.0, 0.54));
+    float skyReflMask = 1.0 - innerArch * uBarrelBlend * 0.58;
+    liquidColor = mix(liquidColor, skyRefl, clamp(fresnel * 0.54 * glassyMask * skyReflMask, 0.0, 0.54));
 
     float specBroad = pow(max(0.0, dot(N, H)), 42.0) * 0.07;
     float specSharp = min(pow(max(0.0, dot(N, H)), 190.0) * 0.56, 0.52);
     liquidColor += uSunColor * (specBroad + specSharp) * (0.7 + 0.35 * detailFade) * glassyMask;
-    liquidColor += uMintColor * pow(1.0 - ndv, 3.0) * smoothstep(0.38, 0.84, u) * 0.12;
+    liquidColor += uMintColor * pow(1.0 - ndv, 3.0) * smoothstep(0.38, 0.84, u) * (0.12 * (1.0 - uBarrelBlend * 0.45));
 
-    // 5. Conditional lacy seafoam webbing (keep the inner barrel arch emerald; feather foam along the pitching lip tip)
-    vec3 foamWhite = vec3(0.95, 0.985, 1.0);
-    vec3 foamAqua = mix(uMintColor, vec3(0.72, 0.93, 0.98), 0.52);
+    // 5. Conditional lacy seafoam webbing (shade milky white foam down slightly inside dark barrel so exit glows)
+    float foamBarrelShade = 1.0 - uBarrelBlend * 0.26;
+    vec3 foamWhite = vec3(0.95, 0.985, 1.0) * foamBarrelShade;
+    vec3 foamAqua = mix(uMintColor, vec3(0.55, 0.84, 0.94), 0.58) * (1.0 - uBarrelBlend * 0.18);
+    foamWhite = mix(foamWhite, vec3(1.0, 0.78, 0.58), downTube * uBarrelBlend * 0.32);
     vec3 finalColor = liquidColor;
 
     float lipEdge = mix(0.95, 0.79, clamp(vBarrel * 0.52 + vPitch * 0.48 + vSurge * 0.12, 0.0, 1.0));
@@ -706,6 +718,7 @@ export function createWaveVisuals(): WaveVisuals {
       uTime: { value: 0 },
       uTravel: { value: 0 },
       uSwellBoost: { value: 0 },
+      uBarrelBlend: { value: 0 },
       uSeamX: { value: WAVE_SEAM_X },
       uSwell: { value: swellUniform },
       uSwellMeta: { value: swellMetaUniform },
@@ -905,8 +918,8 @@ export function createWaveVisuals(): WaveVisuals {
     offsetZ: (i / CHASING_FOAM_COUNT) * (WAVE_Z_MAX - WAVE_Z_MIN),
   }));
 
-  // ---- Soft Additive Cathedral God-Rays streaming down inside curling barrels ----
-  const rayGeo = new THREE.PlaneGeometry(3.4, 14.0);
+  // ---- Volumetric Cathedral God-Rays streaming down inside curling barrels ----
+  const rayGeo = new THREE.PlaneGeometry(4.4, 15.5);
   const rayMat = new THREE.ShaderMaterial({
     transparent: true,
     depthWrite: false,
@@ -914,8 +927,10 @@ export function createWaveVisuals(): WaveVisuals {
     side: THREE.DoubleSide,
     uniforms: {
       uColor: { value: new THREE.Color(0x9ffef5) },
+      uExitColor: { value: new THREE.Color(0xffbe86) },
       uTime: { value: 0 },
       uBoost: { value: 0 },
+      uBarrelBlend: { value: 0 },
     },
     vertexShader: /* glsl */ `
       varying vec2 vUv;
@@ -926,15 +941,21 @@ export function createWaveVisuals(): WaveVisuals {
     `,
     fragmentShader: /* glsl */ `
       uniform vec3 uColor;
+      uniform vec3 uExitColor;
       uniform float uTime;
       uniform float uBoost;
+      uniform float uBarrelBlend;
       varying vec2 vUv;
       void main() {
         float across = sin(vUv.x * 3.14159);
-        float vertical = smoothstep(0.0, 0.35, vUv.y) * (1.0 - smoothstep(0.55, 1.0, vUv.y));
-        float shimmer = 0.8 + 0.2 * sin(uTime * 2.2 + vUv.y * 5.0);
-        float alpha = pow(across, 2.4) * vertical * (0.065 + 0.025 * uBoost) * shimmer;
-        gl_FragColor = vec4(uColor, alpha);
+        float shafts = 0.65 + 0.35 * sin(vUv.x * 18.0 + uTime * 1.1) * sin(vUv.x * 9.0 - uTime * 0.7);
+        float vertical = smoothstep(0.0, 0.30, vUv.y) * (1.0 - smoothstep(0.58, 1.0, vUv.y));
+        float shimmer = 0.82 + 0.18 * sin(uTime * 2.4 + vUv.y * 6.0 + vUv.x * 4.0);
+        // Warm golden-coral sunlight at upper barrel roof tapering to cool emerald mist below
+        vec3 col = mix(uColor, uExitColor, smoothstep(0.28, 0.90, vUv.y) * (0.48 + 0.32 * uBarrelBlend));
+        float strength = 0.085 + 0.03 * uBoost + 0.14 * uBarrelBlend;
+        float alpha = pow(across, 2.0) * shafts * vertical * strength * shimmer;
+        gl_FragColor = vec4(col, alpha);
       }
     `,
   });
@@ -942,11 +963,68 @@ export function createWaveVisuals(): WaveVisuals {
   const godRays: THREE.Mesh[] = [];
   for (let i = 0; i < GOD_RAY_COUNT; i++) {
     const m = new THREE.Mesh(rayGeo, rayMat);
-    m.rotation.z = 0.52;
-    m.rotation.y = -0.35;
+    m.rotation.z = 0.46 + (i % 2) * 0.1;
+    m.rotation.y = -0.28 - (i % 3) * 0.07;
     godRays.push(m);
     group.add(m);
   }
+
+  // ---- "Eye of the Barrel" Radial Sunset Exit Aperture & Crepuscular Light Shafts ----
+  const exitFlareGeo = new THREE.PlaneGeometry(24.0, 20.0);
+  const exitFlareMat = new THREE.ShaderMaterial({
+    transparent: true,
+    depthWrite: false,
+    blending: THREE.AdditiveBlending,
+    side: THREE.DoubleSide,
+    uniforms: {
+      uCoreColor: { value: new THREE.Color(0xffe1b8) },
+      uHaloColor: { value: new THREE.Color(0xff9c78) },
+      uMintColor: { value: new THREE.Color(0x64f5e4) },
+      uTime: { value: 0 },
+      uIntensity: { value: 0 },
+    },
+    vertexShader: /* glsl */ `
+      varying vec2 vUv;
+      void main() {
+        vUv = uv;
+        gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+      }
+    `,
+    fragmentShader: /* glsl */ `
+      uniform vec3 uCoreColor;
+      uniform vec3 uHaloColor;
+      uniform vec3 uMintColor;
+      uniform float uTime;
+      uniform float uIntensity;
+      varying vec2 vUv;
+      void main() {
+        vec2 p = (vUv - vec2(0.5)) * 2.0;
+        p.y *= 1.12;
+        float r = length(p);
+        float angle = atan(p.y, p.x);
+
+        // Soft glowing sunset portal core inside the barrel exit
+        float core = exp(-r * r * 6.8);
+        float halo = exp(-r * r * 2.2) * (1.0 - smoothstep(0.65, 1.0, r));
+
+        // Animated radial crepuscular light shafts (god rays radiating out of the barrel mouth)
+        float rayA = pow(max(0.0, sin(angle * 7.0 + uTime * 0.25)), 4.0);
+        float rayB = pow(max(0.0, cos(angle * 13.0 - uTime * 0.18)), 6.0);
+        float radialMask = smoothstep(0.10, 0.26, r) * (1.0 - smoothstep(0.32, 0.98, r));
+        float rays = (rayA * 0.62 + rayB * 0.38) * radialMask;
+
+        vec3 col = uCoreColor * (core * 0.68)
+                 + uHaloColor * (halo * 0.52 + rays * 0.62)
+                 + uMintColor * (rays * 0.22 + halo * 0.06);
+        float alpha = (core * 0.48 + halo * 0.28 + rays * 0.38) * uIntensity;
+        if (alpha < 0.002) discard;
+        gl_FragColor = vec4(col, alpha);
+      }
+    `,
+  });
+  const exitFlare = new THREE.Mesh(exitFlareGeo, exitFlareMat);
+  exitFlare.renderOrder = 3;
+  group.add(exitFlare);
 
   // Scratch objects to keep frame loop GC-free
   const tmpPos = new THREE.Vector3();
@@ -954,13 +1032,14 @@ export function createWaveVisuals(): WaveVisuals {
   const dummy = new THREE.Object3D();
   const tmpProfile: WaveBreakProfile = { jack: 0, pitch: 0, collapse: 0, barrel: 0 };
 
-  function update(params: WaveEvalParams, theme: AtmosphereTheme) {
+  function update(params: WaveEvalParams, theme: AtmosphereTheme, inBarrelBlend = 0) {
     const swellBoost = params.swellBoost ?? 0;
 
     // Update GPU wave & outer ocean uniforms (zero CPU vertex loop, zero buffer upload!)
     waveMaterial.uniforms.uTime.value = params.time;
     waveMaterial.uniforms.uTravel.value = params.travelDist;
     waveMaterial.uniforms.uSwellBoost.value = swellBoost;
+    waveMaterial.uniforms.uBarrelBlend.value = inBarrelBlend;
     waveMaterial.uniforms.uWaveHeight.value = params.waveHeight;
     waveMaterial.uniforms.uBarrelStrength.value = params.barrelStrength;
     waveMaterial.uniforms.uPeelZ.value = params.peelZ ?? 9.0;
@@ -1056,16 +1135,37 @@ export function createWaveVisuals(): WaveVisuals {
     }
     chasingFoam.instanceMatrix.needsUpdate = true;
 
-    // Position God-Rays inside approaching curling barrels
+    // Position God-Rays slicing diagonally across the dark inner barrel arch
     for (let i = 0; i < GOD_RAY_COUNT; i++) {
-      const rayZ = -16 - i * 20;
-      const bf = sampleWavePoint(0.56, rayZ, params, tmpPos);
+      const rayZ = -6 - i * 12;
+      const bf = sampleWavePoint(0.48, rayZ, params, tmpPos);
       const ray = godRays[i];
-      ray.visible = bf > 0.42;
+      ray.visible = bf > 0.30 || inBarrelBlend > 0.10;
       if (ray.visible) {
-        ray.position.set(tmpPos.x - 1.4, tmpPos.y + 1.8, rayZ);
-        ray.scale.setScalar(0.85 + bf * 0.45 + swellBoost * 0.18);
+        ray.position.set(tmpPos.x - 1.0, tmpPos.y + 1.6, rayZ);
+        const s = 0.92 + bf * 0.48 + swellBoost * 0.18 + inBarrelBlend * 0.32;
+        ray.scale.set(s, s * 1.12, 1);
       }
+    }
+
+    // Position "Eye of the Barrel" radial sunset exit flare right inside the hollow mouth opening
+    const exitZ = -22;
+    const exitBf = sampleWavePoint(0.38, exitZ, params, tmpPos);
+    const flareStrength = THREE.MathUtils.clamp(
+      THREE.MathUtils.smoothstep(exitBf, 0.24, 0.82) * 0.38 + inBarrelBlend * 0.95,
+      0,
+      1.0
+    );
+    exitFlare.visible = flareStrength > 0.02;
+    if (exitFlare.visible) {
+      exitFlare.position.set(tmpPos.x - 0.6, Math.max(2.0, tmpPos.y + 0.55), exitZ);
+      const flareScale = 0.95 + swellBoost * 0.14 + inBarrelBlend * 0.38;
+      exitFlare.scale.set(flareScale, flareScale, 1);
+      exitFlareMat.uniforms.uTime.value = params.time;
+      exitFlareMat.uniforms.uIntensity.value = flareStrength;
+      exitFlareMat.uniforms.uCoreColor.value.setRGB(1.0, 0.85, 0.56);
+      exitFlareMat.uniforms.uHaloColor.value.setRGB(1.0, 0.46, 0.28);
+      exitFlareMat.uniforms.uMintColor.value.copy(theme.waveMint);
     }
 
     foamMat.uniforms.uTime.value = params.time;
@@ -1082,7 +1182,13 @@ export function createWaveVisuals(): WaveVisuals {
 
     rayMat.uniforms.uTime.value = params.time;
     rayMat.uniforms.uBoost.value = swellBoost;
+    rayMat.uniforms.uBarrelBlend.value = inBarrelBlend;
     rayMat.uniforms.uColor.value.copy(theme.waveMint);
+    rayMat.uniforms.uExitColor.value.setRGB(
+      Math.min(1, theme.sunColor.r * 0.82 + 0.22),
+      Math.min(1, theme.sunColor.g * 0.68 + 0.10),
+      Math.min(1, theme.sunColor.b * 0.52 + 0.04)
+    );
   }
 
   function dispose() {
@@ -1095,6 +1201,8 @@ export function createWaveVisuals(): WaveVisuals {
     chaseMat.dispose();
     rayGeo.dispose();
     rayMat.dispose();
+    exitFlareGeo.dispose();
+    exitFlareMat.dispose();
   }
 
   return { group, waveMesh, outerOcean, update, dispose };
