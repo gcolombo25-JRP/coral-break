@@ -1972,6 +1972,37 @@ export class SurfEngine {
           kind: 'mist',
         });
       }
+      // Forward barrel "spit" billowing out of the hollow mouth toward the camera
+      if (this.inBarrel) {
+        const spitZ = -9 - Math.random() * 14;
+        sampleWavePoint(0.46 + Math.random() * 0.18, spitZ, waveParams, this._lipPos);
+        this.particles.burst({
+          pos: this._lipPos,
+          count: 3,
+          speed: 5.4 + this.swellBoost * 1.8,
+          spread: 1.25,
+          upward: 0.22,
+          life: 0.58,
+          size: 0.86 + this.swellBoost * 0.18,
+          color: 0xf6ffff,
+          kind: 'mist',
+          velX: -1.8,
+          velZ: 12.5,
+        });
+        this.particles.burst({
+          pos: this._lipPos,
+          count: 2,
+          speed: 4.8 + this.swellBoost * 1.5,
+          spread: 1.4,
+          upward: 0.15,
+          life: 0.48,
+          size: 0.26,
+          color: 0xffffff,
+          kind: 'drop',
+          velX: -2.2,
+          velZ: 14.0,
+        });
+      }
     }
 
     // Concentrated downward Spray Curtain focused right at the live pitching peelZ front!
@@ -2334,13 +2365,13 @@ export class SurfEngine {
     let targetFov = 58;
 
     if (this.cameraMode === 'barrel') {
-      offsetX = -3.9;
-      offsetY = 2.05;
-      offsetZ = 8.4;
-      lookX = sx + 2.2;
-      lookY = sy + 1.15;
-      lookZ = -17;
-      targetFov = 65;
+      offsetX = -3.1;
+      offsetY = 1.65;
+      offsetZ = 7.2;
+      lookX = sx + 2.1;
+      lookY = sy + 1.18;
+      lookZ = -18;
+      targetFov = 66;
     } else if (this.cameraMode === 'classic') {
       offsetX = -8.4;
       offsetY = 5.4;

@@ -230,9 +230,19 @@ const WAVE_VERTEX_SHADER = /* glsl */ `
       float spineX = meanderX + r.spanX;
       float spineY = r.seamY * 0.28 + r.baseHeight;
       float theta = t * r.thetaMax;
-      float tDrop = t > 0.0001 ? pow(t, 1.48) : 0.0;
-      x = spineX - sin(theta) * r.curlReach - t * (r.curlReach * 0.24 + r.collapse * 4.4);
-      y = spineY + sin(t * PI * 0.85) * r.archPeak - tDrop * r.lipDrop - r.collapse * (0.8 + t * 1.6);
+      float tDrop = t > 0.0001 ? pow(t, 1.56) : 0.0;
+      float archBoost = sin(t * PI * 0.88) * r.archPeak * 1.15;
+      float throwExt = t * (r.curlReach * 0.24 + r.collapse * 4.4);
+      x = spineX - sin(theta) * r.curlReach - throwExt;
+      y = spineY + archBoost - tDrop * r.lipDrop - r.collapse * (0.8 + t * 1.6);
+
+      // Organic visual-only chandelier scalloping along the overhanging lip tip (never touches u <= 0.68 physics)
+      float edgeScallop = smoothstep(0.80, 1.0, u) * clamp(r.barrel + r.pitch * 0.6, 0.0, 1.0);
+      float scallop = sin(r.worldZ * 0.68 + uTime * 2.2) * 0.34
+                    + cos(r.worldZ * 1.43 - uTime * 3.1 + 1.3) * 0.22
+                    + sin(r.worldZ * 2.35 + uTime * 4.0 + 0.7) * 0.12;
+      y -= scallop * edgeScallop * 0.85;
+      x -= scallop * edgeScallop * 0.55;
     }
 
     float edgeFade = smoothstep(0.0, 0.22, u);
@@ -310,7 +320,19 @@ const WAVE_FRAGMENT_SHADER = /* glsl */ `
     return mix(mix(a, b, f.x), mix(c, d, f.x), f.y);
   }
 
-  // Analytical capillary ripple derivatives (eliminates 3x finite-difference noise calls!)
+  float fbm3(vec2 p) {
+    float v = 0.0;
+    float a = 0.5;
+    mat2 rot = mat2(0.80, -0.60, 0.60, 0.80);
+    for (int i = 0; i < 3; i++) {
+      v += a * noise(p);
+      p = rot * p * 2.08 + vec2(17.1, 31.7);
+      a *= 0.5;
+    }
+    return v;
+  }
+
+  // Analytical capillary ripple derivatives (glassy low-freq + choppy high-freq)
   vec2 waveRippleGrad(float u, float worldZ, float t) {
     float a1 = worldZ * 0.85 + u * 2.4 - t * 1.45;
     float a2 = worldZ * 1.65 - u * 3.8 - t * 2.15 + 1.1;
@@ -323,15 +345,19 @@ const WAVE_FRAGMENT_SHADER = /* glsl */ `
     return vec2(dU, dZ);
   }
 
-  // Crisp lacy seafoam filament pattern (cobweb veins instead of round gray blobs)
-  float lacyFoamWeb(vec2 p) {
-    float n = noise(p * 1.35);
-    vec2 q = p + vec2(n * 0.72, -n * 0.58);
-    float v1 = 1.0 - abs(sin(q.x * 3.1 + sin(q.y * 2.4) * 1.1));
-    float v2 = 1.0 - abs(sin(q.y * 2.8 - sin(q.x * 2.1) * 0.95));
-    float web = max(pow(max(v1, 0.0), 4.2), pow(max(v2, 0.0), 3.8));
-    float bubble = smoothstep(0.42, 0.88, noise(p * 4.2));
-    return clamp(web * 0.82 + bubble * 0.28, 0.0, 1.0);
+  // Organic domain-warped seafoam & torn water streaks (replaces periodic cobweb lines)
+  float organicFoamPattern(vec2 p) {
+    vec2 warp = vec2(
+      fbm3(p * 0.85 + vec2(1.7, 9.2)),
+      fbm3(p * 0.85 + vec2(8.3, 2.8))
+    );
+    float clouds = fbm3(p * 1.65 + warp * 1.45);
+    // Elongated directional tear streaks flowing across the curling ceiling
+    float streaks = fbm3(vec2(p.x * 2.9 + warp.x * 1.1, p.y * 0.72 - warp.y * 0.9));
+    float detail = noise(p * 5.2 + warp * 1.2);
+    float billow = smoothstep(0.32, 0.80, clouds * 0.62 + streaks * 0.28 + detail * 0.24);
+    float aerated = smoothstep(0.46, 0.90, detail * 0.6 + clouds * 0.48);
+    return clamp(billow * 0.82 + aerated * 0.30, 0.0, 1.0);
   }
 
   // Sample procedural sky dome reflection so water reads unmistakably wet & glossy
@@ -339,7 +365,7 @@ const WAVE_FRAGMENT_SHADER = /* glsl */ `
     float h = clamp(dir.y * 0.5 + 0.5, 0.0, 1.0);
     vec3 sky = mix(uSkyHorizon, uSkyZenith, smoothstep(0.45, 0.95, h));
     float sunAmt = max(0.0, dot(normalize(dir), normalize(uSunDir)));
-    sky += uSunColor * (pow(sunAmt, 10.0) * 0.28 + min(pow(sunAmt, 96.0) * 0.95, 0.82));
+    sky += uSunColor * (pow(sunAmt, 10.0) * 0.26 + min(pow(sunAmt, 96.0) * 0.90, 0.78));
     return sky;
   }
 
@@ -348,17 +374,40 @@ const WAVE_FRAGMENT_SHADER = /* glsl */ `
     float worldZ = vWorldPos.z - uTravel;
     float distCam = length(cameraPosition.xz - vWorldPos.xz);
 
-    float detailFade = 1.0 - smoothstep(26.0, 92.0, distCam);
+    float detailFade = 1.0 - smoothstep(26.0, 96.0, distCam);
     float glassyMask = 1.0 - vCollapse * 0.55;
+    float innerPocket = smoothstep(0.16, 0.52, u) * vBarrel * (1.0 - smoothstep(0.76, 0.96, u));
+    float shoulderMask = (1.0 - smoothstep(0.18, 0.68, vBarrel)) * smoothstep(0.12, 0.72, u);
 
-    // 1. Perturb geometric normal with analytical suction ribs & capillary ripples
+    // 1. Perturb geometric normal: smooth glassy barrel pocket vs choppy sparkling outer shoulder
     vec3 baseN = normalize(vNormal);
     vec2 rGrad = waveRippleGrad(u, worldZ, uTime);
-    float ripAmp = (0.042 + 0.018 * vPitch + 0.014 * vSurge) * detailFade * glassyMask;
+    vec2 chopGrad = waveRippleGrad(u * 3.8, worldZ * 3.6 + 4.1, uTime * 1.45);
+    float ripAmp = (0.042 + 0.015 * vPitch + 0.012 * vSurge) * mix(1.0, 0.26, innerPocket) * detailFade * glassyMask;
+    float chopAmp = (0.020 * shoulderMask + 0.011 * smoothstep(0.68, 0.95, u)) * detailFade * glassyMask;
+
+    // Subtle physical upward draw-up suction grooves (normal perturbation + gentle shading)
+    float suctionGroove = 0.0;
+    float suctionDU = 0.0;
+    float suctionDZ = 0.0;
+    if (detailFade > 0.02 && u > 0.08 && u < 0.92) {
+      float suctionWarp = noise(vec2(worldZ * 0.16, u * 4.4 - uTime * 0.32)) * 1.1;
+      float phase1 = worldZ * 0.96 + suctionWarp + u * 2.0 - uTime * 1.05;
+      float phase2 = worldZ * 2.35 - u * 3.8 + suctionWarp * 1.4 - uTime * 1.65;
+      float gMask = smoothstep(0.08, 0.44, u) * (1.0 - smoothstep(0.76, 0.92, u)) * glassyMask;
+      suctionGroove = (sin(phase1) * 0.65 + sin(phase2) * 0.35) * gMask;
+      suctionDZ = (cos(phase1) * 0.62 + cos(phase2) * 0.82) * gMask * 0.026 * detailFade;
+      suctionDU = (cos(phase1) * 0.22 - cos(phase2) * 0.30) * gMask * 0.016 * detailFade;
+    }
+
     vec3 rawTZ = vec3(0.0, 0.0, -1.0) - baseN * (-baseN.z);
     vec3 tangentZ = normalize(rawTZ + vec3(0.0001, 0.0, 0.0));
     vec3 tangentU = normalize(cross(tangentZ, baseN));
-    vec3 N = normalize(baseN - tangentU * rGrad.x * ripAmp - tangentZ * rGrad.y * ripAmp * 0.72);
+    vec3 N = normalize(
+      baseN
+      - tangentU * (rGrad.x * ripAmp + chopGrad.x * chopAmp + suctionDU)
+      - tangentZ * (rGrad.y * ripAmp * 0.72 + chopGrad.y * chopAmp * 0.85 + suctionDZ)
+    );
 
     vec3 L = normalize(uSunDir);
     vec3 V = normalize(cameraPosition - vWorldPos);
@@ -369,91 +418,95 @@ const WAVE_FRAGMENT_SHADER = /* glsl */ `
     float ndv = clamp(dot(N, V), 0.0, 1.0);
     float fresnel = 0.02 + 0.98 * pow(1.0 - ndv, 4.2);
 
-    // 3. Vivid Beer-Lambert-inspired tropical water body
+    // 3. Rich translucent emerald/teal water body + physical groove shading
     float depthHue = smoothstep(0.0, 0.42, u);
-    vec3 deepGlass = mix(uDeepColor * vec3(0.76, 0.94, 1.08), uDeepColor, depthHue);
-    vec3 midGlass = mix(deepGlass, uMidColor * vec3(0.95, 1.08, 1.08), smoothstep(0.08, 0.56, u));
-    vec3 waterBody = mix(midGlass, uGlowColor * vec3(0.98, 1.08, 1.06), smoothstep(0.32, 0.78, u));
+    vec3 deepGlass = mix(uDeepColor * vec3(0.74, 0.93, 1.06), uDeepColor, depthHue);
+    vec3 midGlass = mix(deepGlass, uMidColor * vec3(0.92, 1.07, 1.07), smoothstep(0.08, 0.56, u));
+    vec3 waterBody = mix(midGlass, uGlowColor * vec3(0.92, 1.08, 1.05), smoothstep(0.34, 0.78, u));
+    // Troughs of suction grooves darken subtly while ridges catch aqua light
+    waterBody *= (1.0 + suctionGroove * 0.055);
 
-    // Normal-aware subsurface scattering (balanced emerald/aqua translucency without blowing out to white)
-    float sssHeight = smoothstep(0.32, 0.78, u) * (1.0 - smoothstep(0.86, 1.0, u));
-    float backLight = pow(max(0.0, dot(V, -L + N * 0.45)), 3.2);
-    float thinness = clamp(0.18 + 0.34 * vBarrel + 0.28 * vPitch + 0.12 * uSwellBoost, 0.0, 0.92);
-    vec3 sssTint = mix(uGlowColor, uMintColor, 0.48);
-    waterBody += sssTint * sssHeight * thinness * (0.08 + 0.28 * backLight) * glassyMask;
+    // Normal-aware subsurface scattering: bright translucent emerald-lime/aqua near the thin upper lip
+    float sssHeight = smoothstep(0.38, 0.84, u) * (1.0 - smoothstep(0.92, 1.0, u));
+    float backLight = pow(max(0.0, dot(V, -L + N * 0.45)), 3.0);
+    float thinness = clamp(0.20 + 0.36 * vBarrel + 0.28 * vPitch + 0.12 * uSwellBoost, 0.0, 0.95);
+    vec3 sssTint = mix(uGlowColor, mix(uMintColor, vec3(0.74, 1.0, 0.86), 0.38), 0.52);
+    waterBody += sssTint * sssHeight * thinness * (0.10 + 0.34 * backLight) * glassyMask;
 
-    // Crisp upward liquid suction ribs (gated by detailFade)
-    if (detailFade > 0.02 && u > 0.08 && u < 0.94) {
-      float suctionWarp = noise(vec2(worldZ * 0.18, u * 5.0 - uTime * 0.35)) * 0.9;
-      float suctionRibs = sin(worldZ * 0.92 + suctionWarp + u * 2.2 - uTime * 1.1) * 0.5 + 0.5;
-      float fineLines = sin(worldZ * 2.4 - u * 4.0 + suctionWarp * 1.4 - uTime * 1.8) * 0.5 + 0.5;
-      float ribMask = smoothstep(0.08, 0.72, u) * (1.0 - smoothstep(0.78, 0.94, u)) * glassyMask;
-      waterBody += uGlowColor * pow(suctionRibs, 3.2) * 0.09 * ribMask * detailFade;
-      waterBody += uMintColor * pow(fineLines, 5.0) * 0.05 * ribMask * detailFade;
-    }
-
-    // Clean deep-barrel interior depth (moody sapphire/emerald tunnel contrasted against sunset exit)
-    float pocketDepth = smoothstep(0.16, 0.56, u) * vBarrel * (1.0 - smoothstep(0.76, 0.98, u));
+    // Clean deep translucent teal/sapphire barrel cavity (high contrast against crisp white foam)
+    float pocketDepth = smoothstep(0.14, 0.56, u) * vBarrel * (1.0 - smoothstep(0.80, 0.98, u));
     float tubeContrast = 0.46 + 0.36 * uBarrelBlend;
-    waterBody = mix(waterBody, uDeepColor * vec3(0.14, 0.36, 0.56), pocketDepth * tubeContrast);
+    waterBody = mix(waterBody, uDeepColor * vec3(0.08, 0.38, 0.52), pocketDepth * tubeContrast);
 
-    // Vivid coral-gold sunset bounce streaming forward from the barrel exit mouth (-Z)
-    float downTube = smoothstep(4.0, -28.0, worldZ);
-    float innerArch = smoothstep(0.22, 0.78, u) * (1.0 - smoothstep(0.84, 1.0, u)) * vBarrel;
-    vec3 warmExitTint = mix(uSunColor, vec3(1.0, 0.54, 0.24), 0.62);
-    float exitBackGlow = downTube * innerArch * (0.12 + 0.56 * uBarrelBlend);
+    // Restrained sunlit exit bounce focused at the mouth (-Z) so the tube never turns muddy beige
+    float downTube = smoothstep(-2.0, -32.0, worldZ);
+    float innerArch = smoothstep(0.28, 0.82, u) * (1.0 - smoothstep(0.88, 1.0, u)) * vBarrel;
+    vec3 warmExitTint = mix(uSunColor, vec3(1.0, 0.74, 0.46), 0.38);
+    float exitBackGlow = downTube * innerArch * (0.05 + 0.28 * uBarrelBlend);
     waterBody += warmExitTint * exitBackGlow;
 
-    // 4. Sky mirror reflection + glare-clamped dual-lobe sun specular (dim harsh sky glare inside shaded tube)
+    // 4. Sky mirror reflection + dual-lobe specular + crisp pinpoint shoulder glints
     float ndl = max(0.0, dot(N, L));
     vec3 skyRefl = sampleSky(R);
     vec3 liquidColor = waterBody * (0.76 + 0.28 * ndl);
-    float skyReflMask = 1.0 - innerArch * uBarrelBlend * 0.58;
+    float skyReflMask = 1.0 - innerArch * uBarrelBlend * 0.48;
     liquidColor = mix(liquidColor, skyRefl, clamp(fresnel * 0.54 * glassyMask * skyReflMask, 0.0, 0.54));
 
-    float specBroad = pow(max(0.0, dot(N, H)), 42.0) * 0.07;
-    float specSharp = min(pow(max(0.0, dot(N, H)), 190.0) * 0.56, 0.52);
-    liquidColor += uSunColor * (specBroad + specSharp) * (0.7 + 0.35 * detailFade) * glassyMask;
-    liquidColor += uMintColor * pow(1.0 - ndv, 3.0) * smoothstep(0.38, 0.84, u) * (0.12 * (1.0 - uBarrelBlend * 0.45));
+    float ndh = max(0.0, dot(N, H));
+    float specBroad = pow(ndh, 48.0) * 0.055;
+    float specSharp = min(pow(ndh, 220.0) * 0.48, 0.42);
+    float microSpark = smoothstep(0.54, 0.86, noise(vec2(worldZ * 2.2 - uTime * 1.1, u * 26.0)));
+    float shoulderGlint = min(pow(ndh, 520.0) * 0.75, 0.55) * microSpark * shoulderMask;
+    liquidColor += uSunColor * (specBroad + specSharp + shoulderGlint) * (0.7 + 0.35 * detailFade) * glassyMask;
+    liquidColor += uMintColor * pow(1.0 - ndv, 3.0) * smoothstep(0.42, 0.86, u) * (0.14 * (1.0 - uBarrelBlend * 0.35));
 
-    // 5. Conditional lacy seafoam webbing (shade milky white foam down slightly inside dark barrel so exit glows)
-    float foamBarrelShade = 1.0 - uBarrelBlend * 0.26;
-    vec3 foamWhite = vec3(0.95, 0.985, 1.0) * foamBarrelShade;
-    vec3 foamAqua = mix(uMintColor, vec3(0.55, 0.84, 0.94), 0.58) * (1.0 - uBarrelBlend * 0.18);
-    foamWhite = mix(foamWhite, vec3(1.0, 0.78, 0.58), downTube * uBarrelBlend * 0.32);
+    // 5. Crisp luminous whitewater & organic FBM foam webbing (keeps emerald/teal windows inside curling roof!)
+    vec3 foamWhite = vec3(0.95, 0.985, 1.0) * (1.0 - uBarrelBlend * 0.06);
+    vec3 foamAqua = mix(uMintColor, vec3(0.44, 0.82, 0.90), 0.58);
+    // Tiny warm sunlit kiss strictly at the bright exit mouth
+    foamWhite = mix(foamWhite, vec3(1.0, 0.92, 0.80), downTube * uBarrelBlend * 0.14);
     vec3 finalColor = liquidColor;
 
-    float lipEdge = mix(0.95, 0.79, clamp(vBarrel * 0.52 + vPitch * 0.48 + vSurge * 0.12, 0.0, 1.0));
-    bool nearLip = u > lipEdge - 0.18;
-    bool hasSoup = vCollapse > 0.14 && u > mix(0.74, 0.04, vCollapse);
-    bool hasTrough = u < 0.20;
-    bool hasVein = u > 0.34 && (vPitch + vBarrel) > 0.28;
+    float lipEdge = mix(0.95, 0.83, clamp(vBarrel * 0.52 + vPitch * 0.46 + vSurge * 0.10, 0.0, 1.0));
+    bool nearLip = u > lipEdge - 0.24;
+    bool hasSoup = vCollapse > 0.12 && u > mix(0.76, 0.04, vCollapse);
+    bool hasTrough = u < 0.22;
+    bool hasVein = u > 0.36 && (vPitch + vBarrel) > 0.28;
 
     if (nearLip || hasSoup || hasTrough || hasVein) {
-      float web = lacyFoamWeb(vec2(worldZ * 0.36 - uTime * 0.48, u * 7.2 - uTime * 1.1));
-      float lipWarp = web * 0.09;
-      float lipCrest = smoothstep(lipEdge - lipWarp, lipEdge - lipWarp + 0.08, u) *
-                       smoothstep(0.18, 0.65, vBarrel + vPitch + vCollapse * 0.55);
-      float lipFeather = smoothstep(lipEdge - lipWarp - 0.11, lipEdge - lipWarp + 0.05, u) *
-                         web * (0.28 + 0.55 * (vBarrel + vPitch));
-      float veinMask = smoothstep(0.36, 0.86, u) *
+      float web = organicFoamPattern(vec2(worldZ * 0.36 - uTime * 0.42, u * 6.8 - uTime * 0.95));
+      float lipWarp = (web - 0.35) * 0.18;
+      // Modulate inner lip crest by FBM so translucent teal water peeks through instead of a solid white slab
+      float solidTip = smoothstep(0.91, 0.985, u);
+      float innerLace = mix(smoothstep(0.28, 0.82, web), 1.0, solidTip);
+      float lipCrest = smoothstep(lipEdge - lipWarp - 0.02, lipEdge - lipWarp + 0.08, u) *
+                       smoothstep(0.16, 0.62, vBarrel + vPitch + vCollapse * 0.55) *
+                       innerLace;
+      float lipFeather = smoothstep(lipEdge - lipWarp - 0.18, lipEdge - lipWarp + 0.03, u) *
+                         web * (0.28 + 0.44 * (vBarrel + vPitch)) * (1.0 - solidTip * 0.5);
+      float veinMask = smoothstep(0.38, 0.86, u) *
                        smoothstep(0.54, 0.90, web) *
-                       (vPitch * 0.30 + vBarrel * 0.20);
+                       (vPitch * 0.24 + vBarrel * 0.16);
       float troughFoam = hasTrough
-        ? smoothstep(0.68, 0.96, web) * (1.0 - smoothstep(0.0, 0.20, u)) * (0.10 + 0.14 * vCollapse)
+        ? smoothstep(0.64, 0.95, web) * (1.0 - smoothstep(0.0, 0.22, u)) * (0.14 + 0.18 * vCollapse)
         : 0.0;
 
-      float totalFoam = clamp(lipCrest * 0.88 + lipFeather * 0.50 + veinMask * 0.34 + troughFoam, 0.0, 0.95);
-      vec3 foamTint = mix(foamAqua, foamWhite, clamp(lipCrest * 0.82 + smoothstep(0.55, 0.92, web) * 0.42, 0.0, 1.0));
+      // Translucent foam shadow rim right underneath the lip crest gives thick billowing depth
+      float lipUnderShadow = smoothstep(lipEdge - lipWarp - 0.12, lipEdge - lipWarp - 0.01, u) *
+                             (1.0 - lipCrest) * smoothstep(0.3, 0.8, vBarrel + vPitch) * 0.26;
+      finalColor *= (1.0 - lipUnderShadow);
+
+      float totalFoam = clamp(lipCrest * 0.86 + lipFeather * 0.44 + veinMask * 0.24 + troughFoam, 0.0, 0.92);
+      vec3 foamTint = mix(foamAqua, foamWhite, clamp(lipCrest * 0.80 + smoothstep(0.52, 0.92, web) * 0.44, 0.0, 1.0));
       finalColor = mix(finalColor, foamTint, totalFoam);
 
       if (hasSoup) {
-        float soupCore = smoothstep(mix(0.86, 0.34, vCollapse) - web * 0.14, mix(0.94, 0.42, vCollapse), u) *
-                         smoothstep(0.18, 0.50, vCollapse);
-        float soupApron = smoothstep(mix(0.78, 0.14, vCollapse) - web * 0.16, mix(0.88, 0.26, vCollapse), u) *
-                          web * smoothstep(0.14, 0.44, vCollapse);
-        vec3 soupCol = mix(foamAqua, foamWhite, clamp(soupCore * 0.86 + smoothstep(0.48, 0.92, web) * 0.48 + u * 0.18, 0.0, 1.0));
-        finalColor = mix(finalColor, soupCol, clamp(max(soupCore * 0.88, soupApron * 0.65), 0.0, 0.90));
+        float soupCore = smoothstep(mix(0.86, 0.30, vCollapse) - web * 0.16, mix(0.94, 0.40, vCollapse), u) *
+                         smoothstep(0.16, 0.48, vCollapse);
+        float soupApron = smoothstep(mix(0.76, 0.12, vCollapse) - web * 0.18, mix(0.86, 0.24, vCollapse), u) *
+                          web * smoothstep(0.12, 0.42, vCollapse);
+        vec3 soupCol = mix(foamAqua, foamWhite, clamp(soupCore * 0.88 + smoothstep(0.46, 0.90, web) * 0.48 + u * 0.14, 0.0, 1.0));
+        finalColor = mix(finalColor, soupCol, clamp(max(soupCore * 0.90, soupApron * 0.68), 0.0, 0.92));
       }
     }
 
@@ -658,8 +711,9 @@ const OUTER_OCEAN_FRAGMENT_SHADER = /* glsl */ `
   }
 `;
 
-const FOAM_PUFF_COUNT = 48;
+const FOAM_PUFF_COUNT = 64;
 const CHASING_FOAM_COUNT = 36;
+const FOAM_BALL_COUNT = 26;
 const GOD_RAY_COUNT = 4;
 
 export function createWaveVisuals(): WaveVisuals {
@@ -688,11 +742,13 @@ export function createWaveVisuals(): WaveVisuals {
     const z = THREE.MathUtils.lerp(WAVE_Z_MAX, WAVE_Z_MIN, easedZ);
     for (let iu = 0; iu <= WAVE_SEGMENTS_U; iu++) {
       const vu = iu / WAVE_SEGMENTS_U;
+      // Concentrate ~50% of U columns across the steep curling lip (u ∈ [0.64, 1.0]) without altering physics mapping
+      const easedU = 1.0 - Math.pow(1.0 - vu, 1.48);
       const idx = iz * uCount + iu;
-      positions[idx * 3] = vu;
+      positions[idx * 3] = easedU;
       positions[idx * 3 + 1] = 0;
       positions[idx * 3 + 2] = z;
-      uvs[idx * 2] = vu;
+      uvs[idx * 2] = easedU;
       uvs[idx * 2 + 1] = vz;
     }
   }
@@ -873,7 +929,7 @@ export function createWaveVisuals(): WaveVisuals {
       uSunColor: { value: new THREE.Color(0xfff6dc) },
       uMintColor: { value: new THREE.Color(0x94faed) },
       uFogColor: { value: new THREE.Color(0x9eeaf5) },
-      uOpacity: { value: 0.42 },
+      uOpacity: { value: 0.48 },
     },
     vertexShader: FOAM_CLOUD_VERT,
     fragmentShader: FOAM_CLOUD_FRAG,
@@ -886,9 +942,9 @@ export function createWaveVisuals(): WaveVisuals {
   group.add(foamRollers);
 
   const foamSeeds = Array.from({ length: FOAM_PUFF_COUNT }, (_, i) => ({
-    u: 0.87 + (i % 3) * 0.05,
+    u: 0.86 + (i % 4) * 0.045,
     phase: Math.random() * Math.PI * 2,
-    baseScale: 0.48 + Math.random() * 0.42,
+    baseScale: 0.56 + Math.random() * 0.48,
     offsetZ: (i / FOAM_PUFF_COUNT) * (WAVE_Z_MAX - WAVE_Z_MIN),
   }));
 
@@ -899,7 +955,7 @@ export function createWaveVisuals(): WaveVisuals {
       uSunColor: { value: new THREE.Color(0xfff6dc) },
       uMintColor: { value: new THREE.Color(0x94faed) },
       uFogColor: { value: new THREE.Color(0x9eeaf5) },
-      uOpacity: { value: 0.34 },
+      uOpacity: { value: 0.40 },
     },
     vertexShader: FOAM_CLOUD_VERT,
     fragmentShader: FOAM_CLOUD_FRAG,
@@ -918,8 +974,35 @@ export function createWaveVisuals(): WaveVisuals {
     offsetZ: (i / CHASING_FOAM_COUNT) * (WAVE_Z_MAX - WAVE_Z_MIN),
   }));
 
-  // ---- Volumetric Cathedral God-Rays streaming down inside curling barrels ----
-  const rayGeo = new THREE.PlaneGeometry(4.4, 15.5);
+  // Churning inner-barrel "foam ball" where the throwing lip slams into the flat trough
+  const foamBallMat = new THREE.ShaderMaterial({
+    uniforms: {
+      uTime: { value: 0 },
+      uSunDir: { value: new THREE.Vector3(0.45, 0.44, -0.78).normalize() },
+      uSunColor: { value: new THREE.Color(0xfff6dc) },
+      uMintColor: { value: new THREE.Color(0x94faed) },
+      uFogColor: { value: new THREE.Color(0x9eeaf5) },
+      uOpacity: { value: 0.50 },
+    },
+    vertexShader: FOAM_CLOUD_VERT,
+    fragmentShader: FOAM_CLOUD_FRAG,
+    transparent: true,
+    depthWrite: false,
+  });
+  const foamBalls = new THREE.InstancedMesh(foamGeo, foamBallMat, FOAM_BALL_COUNT);
+  foamBalls.frustumCulled = false;
+  foamBalls.renderOrder = 3;
+  group.add(foamBalls);
+
+  const foamBallSeeds = Array.from({ length: FOAM_BALL_COUNT }, (_, i) => ({
+    u: i % 2 === 0 ? 0.96 + (i % 3) * 0.018 : 0.10 + (i % 4) * 0.045,
+    phase: Math.random() * Math.PI * 2,
+    baseScale: 0.72 + Math.random() * 0.52,
+    offsetZ: (i / FOAM_BALL_COUNT) * (WAVE_Z_MAX - WAVE_Z_MIN),
+  }));
+
+  // ---- Volumetric Cathedral God-Rays streaming softly through barrel mist ----
+  const rayGeo = new THREE.PlaneGeometry(5.2, 16.0);
   const rayMat = new THREE.ShaderMaterial({
     transparent: true,
     depthWrite: false,
@@ -927,7 +1010,7 @@ export function createWaveVisuals(): WaveVisuals {
     side: THREE.DoubleSide,
     uniforms: {
       uColor: { value: new THREE.Color(0x9ffef5) },
-      uExitColor: { value: new THREE.Color(0xffbe86) },
+      uExitColor: { value: new THREE.Color(0xffe1b4) },
       uTime: { value: 0 },
       uBoost: { value: 0 },
       uBarrelBlend: { value: 0 },
@@ -948,13 +1031,12 @@ export function createWaveVisuals(): WaveVisuals {
       varying vec2 vUv;
       void main() {
         float across = sin(vUv.x * 3.14159);
-        float shafts = 0.65 + 0.35 * sin(vUv.x * 18.0 + uTime * 1.1) * sin(vUv.x * 9.0 - uTime * 0.7);
-        float vertical = smoothstep(0.0, 0.30, vUv.y) * (1.0 - smoothstep(0.58, 1.0, vUv.y));
-        float shimmer = 0.82 + 0.18 * sin(uTime * 2.4 + vUv.y * 6.0 + vUv.x * 4.0);
-        // Warm golden-coral sunlight at upper barrel roof tapering to cool emerald mist below
-        vec3 col = mix(uColor, uExitColor, smoothstep(0.28, 0.90, vUv.y) * (0.48 + 0.32 * uBarrelBlend));
-        float strength = 0.085 + 0.03 * uBoost + 0.14 * uBarrelBlend;
-        float alpha = pow(across, 2.0) * shafts * vertical * strength * shimmer;
+        float shafts = 0.72 + 0.28 * sin(vUv.x * 11.0 + uTime * 0.85) * sin(vUv.x * 5.0 - uTime * 0.5);
+        float vertical = smoothstep(0.0, 0.34, vUv.y) * (1.0 - smoothstep(0.55, 1.0, vUv.y));
+        float shimmer = 0.86 + 0.14 * sin(uTime * 1.9 + vUv.y * 4.5 + vUv.x * 3.0);
+        vec3 col = mix(uColor, uExitColor, smoothstep(0.32, 0.92, vUv.y) * (0.38 + 0.26 * uBarrelBlend));
+        float strength = 0.068 + 0.025 * uBoost + 0.095 * uBarrelBlend;
+        float alpha = pow(across, 2.2) * shafts * vertical * strength * shimmer;
         gl_FragColor = vec4(col, alpha);
       }
     `,
@@ -969,17 +1051,17 @@ export function createWaveVisuals(): WaveVisuals {
     group.add(m);
   }
 
-  // ---- "Eye of the Barrel" Radial Sunset Exit Aperture & Crepuscular Light Shafts ----
-  const exitFlareGeo = new THREE.PlaneGeometry(24.0, 20.0);
+  // ---- Soft misty "Eye of the Barrel" atmospheric light bloom (no hard starburst spikes) ----
+  const exitFlareGeo = new THREE.PlaneGeometry(26.0, 21.0);
   const exitFlareMat = new THREE.ShaderMaterial({
     transparent: true,
     depthWrite: false,
     blending: THREE.AdditiveBlending,
     side: THREE.DoubleSide,
     uniforms: {
-      uCoreColor: { value: new THREE.Color(0xffe1b8) },
-      uHaloColor: { value: new THREE.Color(0xff9c78) },
-      uMintColor: { value: new THREE.Color(0x64f5e4) },
+      uCoreColor: { value: new THREE.Color(0xfff1d4) },
+      uHaloColor: { value: new THREE.Color(0xffcca0) },
+      uMintColor: { value: new THREE.Color(0x88f8ec) },
       uTime: { value: 0 },
       uIntensity: { value: 0 },
     },
@@ -999,24 +1081,25 @@ export function createWaveVisuals(): WaveVisuals {
       varying vec2 vUv;
       void main() {
         vec2 p = (vUv - vec2(0.5)) * 2.0;
-        p.y *= 1.12;
+        p.y *= 1.15;
         float r = length(p);
-        float angle = atan(p.y, p.x);
 
-        // Soft glowing sunset portal core inside the barrel exit
-        float core = exp(-r * r * 6.8);
-        float halo = exp(-r * r * 2.2) * (1.0 - smoothstep(0.65, 1.0, r));
+        // Smooth atmospheric mist glow concentrated near the barrel mouth opening
+        float core = exp(-r * r * 5.2);
+        float halo = exp(-r * r * 1.9) * (1.0 - smoothstep(0.68, 1.0, r));
 
-        // Animated radial crepuscular light shafts (god rays radiating out of the barrel mouth)
-        float rayA = pow(max(0.0, sin(angle * 7.0 + uTime * 0.25)), 4.0);
-        float rayB = pow(max(0.0, cos(angle * 13.0 - uTime * 0.18)), 6.0);
-        float radialMask = smoothstep(0.10, 0.26, r) * (1.0 - smoothstep(0.32, 0.98, r));
-        float rays = (rayA * 0.62 + rayB * 0.38) * radialMask;
+        // Very soft diagonal sunlight haze drifting across upper-right mist (replaces spiky star rays)
+        float diag = p.x * 0.58 + p.y * 0.81;
+        float crossDiag = -p.x * 0.81 + p.y * 0.58;
+        float mistBand = exp(-crossDiag * crossDiag * 3.8) * smoothstep(-0.35, 0.55, diag)
+                       * (0.85 + 0.15 * sin(crossDiag * 6.5 + uTime * 0.6));
+        float radialFade = 1.0 - smoothstep(0.28, 0.98, r);
+        float haze = mistBand * radialFade;
 
-        vec3 col = uCoreColor * (core * 0.68)
-                 + uHaloColor * (halo * 0.52 + rays * 0.62)
-                 + uMintColor * (rays * 0.22 + halo * 0.06);
-        float alpha = (core * 0.48 + halo * 0.28 + rays * 0.38) * uIntensity;
+        vec3 col = uCoreColor * (core * 0.56)
+                 + uHaloColor * (halo * 0.30 + haze * 0.28)
+                 + uMintColor * (halo * 0.18 + haze * 0.14);
+        float alpha = (core * 0.38 + halo * 0.22 + haze * 0.20) * uIntensity;
         if (alpha < 0.002) discard;
         gl_FragColor = vec4(col, alpha);
       }
@@ -1068,7 +1151,7 @@ export function createWaveVisuals(): WaveVisuals {
     outerMat.uniforms.uSunColor.value.copy(theme.sunColor);
     outerMat.uniforms.uMintColor.value.copy(theme.waveMint);
 
-    // Update volumetric lip foam rollers concentrated at pitching lips & curling crests
+    // Update lush volumetric lip foam plumes rising along pitching lips & curling crests
     const zSpan = WAVE_Z_MAX - WAVE_Z_MIN;
     for (let i = 0; i < FOAM_PUFF_COUNT; i++) {
       const seed = foamSeeds[i];
@@ -1087,15 +1170,15 @@ export function createWaveVisuals(): WaveVisuals {
         const s =
           seed.baseScale *
           pulse *
-          (0.22 + tmpProfile.pitch * 0.65 + bf * 0.48 + surge * 0.18 + swellBoost * 0.14);
+          (0.26 + tmpProfile.pitch * 0.72 + bf * 0.56 + surge * 0.20 + swellBoost * 0.16);
 
         dummy.position.set(
-          tmpPos.x + Math.sin(params.time * 3.1 + seed.phase) * 0.22,
-          tmpPos.y + Math.cos(params.time * 3.6 + seed.phase) * 0.12 - 0.14,
+          tmpPos.x + Math.sin(params.time * 3.1 + seed.phase) * 0.24,
+          tmpPos.y + Math.cos(params.time * 3.6 + seed.phase) * 0.16 + 0.14,
           z
         );
         dummy.rotation.set(params.time * 0.9 + seed.phase, seed.phase, params.time * 0.6);
-        dummy.scale.set(s * 1.42, s * 0.74, s * 1.78);
+        dummy.scale.set(s * 1.56, s * 0.96, s * 1.92);
       }
       dummy.updateMatrix();
       foamRollers.setMatrixAt(i, dummy.matrix);
@@ -1135,6 +1218,37 @@ export function createWaveVisuals(): WaveVisuals {
     }
     chasingFoam.instanceMatrix.needsUpdate = true;
 
+    // Update billowing inner-barrel foam ball at lip impact line & lower left wall
+    for (let i = 0; i < FOAM_BALL_COUNT; i++) {
+      const seed = foamBallSeeds[i];
+      const relZ = ((seed.offsetZ + params.travelDist * 1.03) % zSpan + zSpan) % zSpan;
+      const z = WAVE_Z_MIN + relZ;
+      getWaveBreakProfile(z, params, tmpProfile);
+
+      const impactActive = Math.max(
+        THREE.MathUtils.smoothstep(tmpProfile.barrel, 0.42, 0.92),
+        THREE.MathUtils.smoothstep(tmpProfile.collapse, 0.22, 0.68) * 0.85
+      );
+      if (impactActive < 0.08) {
+        dummy.scale.setScalar(0.001);
+        dummy.position.set(0, -10, z);
+      } else {
+        sampleWavePoint(seed.u, z, params, tmpPos);
+        const boil = 0.84 + Math.sin(params.time * 5.2 + seed.phase) * 0.22;
+        const s = seed.baseScale * impactActive * boil * (0.85 + swellBoost * 0.22);
+        dummy.position.set(
+          tmpPos.x - 0.35 + Math.cos(params.time * 2.6 + seed.phase) * 0.3,
+          Math.max(0.15, tmpPos.y + Math.sin(params.time * 3.2 + seed.phase) * 0.22),
+          z
+        );
+        dummy.rotation.set(params.time * 1.1 + seed.phase, seed.phase, params.time * 0.7);
+        dummy.scale.set(s * 1.65, s * 1.08, s * 1.95);
+      }
+      dummy.updateMatrix();
+      foamBalls.setMatrixAt(i, dummy.matrix);
+    }
+    foamBalls.instanceMatrix.needsUpdate = true;
+
     // Position God-Rays slicing diagonally across the dark inner barrel arch
     for (let i = 0; i < GOD_RAY_COUNT; i++) {
       const rayZ = -6 - i * 12;
@@ -1148,23 +1262,23 @@ export function createWaveVisuals(): WaveVisuals {
       }
     }
 
-    // Position "Eye of the Barrel" radial sunset exit flare right inside the hollow mouth opening
+    // Position soft misty "Eye of the Barrel" exit glow inside the hollow mouth opening
     const exitZ = -22;
     const exitBf = sampleWavePoint(0.38, exitZ, params, tmpPos);
     const flareStrength = THREE.MathUtils.clamp(
-      THREE.MathUtils.smoothstep(exitBf, 0.24, 0.82) * 0.38 + inBarrelBlend * 0.95,
+      THREE.MathUtils.smoothstep(exitBf, 0.28, 0.86) * 0.30 + inBarrelBlend * 0.68,
       0,
-      1.0
+      0.85
     );
     exitFlare.visible = flareStrength > 0.02;
     if (exitFlare.visible) {
-      exitFlare.position.set(tmpPos.x - 0.6, Math.max(2.0, tmpPos.y + 0.55), exitZ);
-      const flareScale = 0.95 + swellBoost * 0.14 + inBarrelBlend * 0.38;
+      exitFlare.position.set(tmpPos.x - 0.6, Math.max(2.0, tmpPos.y + 0.65), exitZ);
+      const flareScale = 0.92 + swellBoost * 0.12 + inBarrelBlend * 0.30;
       exitFlare.scale.set(flareScale, flareScale, 1);
       exitFlareMat.uniforms.uTime.value = params.time;
       exitFlareMat.uniforms.uIntensity.value = flareStrength;
-      exitFlareMat.uniforms.uCoreColor.value.setRGB(1.0, 0.85, 0.56);
-      exitFlareMat.uniforms.uHaloColor.value.setRGB(1.0, 0.46, 0.28);
+      exitFlareMat.uniforms.uCoreColor.value.setRGB(1.0, 0.94, 0.82);
+      exitFlareMat.uniforms.uHaloColor.value.setRGB(1.0, 0.78, 0.60);
       exitFlareMat.uniforms.uMintColor.value.copy(theme.waveMint);
     }
 
@@ -1180,14 +1294,20 @@ export function createWaveVisuals(): WaveVisuals {
     chaseMat.uniforms.uMintColor.value.copy(theme.waveMint);
     chaseMat.uniforms.uFogColor.value.copy(theme.fogColor);
 
+    foamBallMat.uniforms.uTime.value = params.time;
+    foamBallMat.uniforms.uSunDir.value.copy(theme.sunDir);
+    foamBallMat.uniforms.uSunColor.value.copy(theme.sunColor);
+    foamBallMat.uniforms.uMintColor.value.copy(theme.waveMint);
+    foamBallMat.uniforms.uFogColor.value.copy(theme.fogColor);
+
     rayMat.uniforms.uTime.value = params.time;
     rayMat.uniforms.uBoost.value = swellBoost;
     rayMat.uniforms.uBarrelBlend.value = inBarrelBlend;
     rayMat.uniforms.uColor.value.copy(theme.waveMint);
     rayMat.uniforms.uExitColor.value.setRGB(
-      Math.min(1, theme.sunColor.r * 0.82 + 0.22),
-      Math.min(1, theme.sunColor.g * 0.68 + 0.10),
-      Math.min(1, theme.sunColor.b * 0.52 + 0.04)
+      Math.min(1, theme.sunColor.r * 0.86 + 0.14),
+      Math.min(1, theme.sunColor.g * 0.82 + 0.12),
+      Math.min(1, theme.sunColor.b * 0.72 + 0.10)
     );
   }
 
@@ -1199,6 +1319,7 @@ export function createWaveVisuals(): WaveVisuals {
     foamGeo.dispose();
     foamMat.dispose();
     chaseMat.dispose();
+    foamBallMat.dispose();
     rayGeo.dispose();
     rayMat.dispose();
     exitFlareGeo.dispose();

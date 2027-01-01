@@ -388,14 +388,13 @@ export function sampleWaveRowPoint(
     const spineX = meanderX + row.spanX;
     const spineY = row.seamY * 0.28 + row.baseHeight;
     const theta = t * row.thetaMax;
-    x =
-      spineX -
-      Math.sin(theta) * row.curlReach -
-      t * (row.curlReach * 0.24 + row.collapse * 4.4);
+    const archBoost = Math.sin(t * Math.PI * 0.88) * row.archPeak * 1.15;
+    const throwExt = t * (row.curlReach * 0.24 + row.collapse * 4.4);
+    x = spineX - Math.sin(theta) * row.curlReach - throwExt;
     y =
       spineY +
-      Math.sin(t * Math.PI * 0.85) * row.archPeak -
-      Math.pow(t, 1.48) * row.lipDrop -
+      archBoost -
+      Math.pow(t, 1.56) * row.lipDrop -
       row.collapse * (0.8 + t * 1.6);
   }
 

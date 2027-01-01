@@ -162,9 +162,9 @@ function createSoftShadowTexture(): THREE.CanvasTexture {
   canvas.width = 128;
   canvas.height = 128;
   const ctx = canvas.getContext('2d')!;
-  const grad = ctx.createRadialGradient(64, 64, 12, 64, 64, 60);
-  grad.addColorStop(0, 'rgba(3, 38, 50, 0.56)');
-  grad.addColorStop(0.55, 'rgba(3, 46, 58, 0.28)');
+  const grad = ctx.createRadialGradient(64, 64, 10, 64, 64, 58);
+  grad.addColorStop(0, 'rgba(2, 28, 40, 0.78)');
+  grad.addColorStop(0.52, 'rgba(2, 38, 52, 0.42)');
   grad.addColorStop(1, 'rgba(3, 52, 64, 0.0)');
   ctx.fillStyle = grad;
   ctx.fillRect(0, 0, 128, 128);
@@ -1182,8 +1182,8 @@ export function createSurfer(
     }
 
     shadowDisc.visible = !airborne;
-    shadowDisc.scale.set(0.95 + Math.abs(clampedLean) * 0.14, 1, 1.05);
-    shadowMat.opacity = 0.56 - Math.abs(clampedLean) * 0.16;
+    shadowDisc.scale.set(1.0 + Math.abs(clampedLean) * 0.16, 1, 1.12);
+    shadowMat.opacity = Math.max(0.28, 0.78 - Math.abs(clampedLean) * 0.18);
   }
 
   function dispose() {
