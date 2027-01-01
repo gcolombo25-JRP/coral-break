@@ -78,6 +78,7 @@ const WAVE_VERTEX_SHADER = /* glsl */ `
   uniform float uPeelWidth;
   uniform float uSectionEnergy;
   uniform float uCollapseStrength;
+  uniform float uLipWrapScale;
 
   ${SHARED_SWELL_GLSL}
 
@@ -88,6 +89,7 @@ const WAVE_VERTEX_SHADER = /* glsl */ `
   varying float vSurge;
   varying float vPitch;
   varying float vCollapse;
+  varying float vCurlOn;
 
   float getWaveSurgeFactor(float z, float travelDist, float t, float swellBoost) {
     float worldZ = z - travelDist;
@@ -104,7 +106,7 @@ const WAVE_VERTEX_SHADER = /* glsl */ `
     float secondary = sin(worldZ * 0.041 + t * 0.29 + 1.9) * 0.45;
     float harmonic = cos(worldZ * 0.113 - t * 0.22 - 0.7) * 0.26;
     float raw = primary + secondary + harmonic + surge * 0.32;
-    float sm = smoothstep(-0.14, 0.78, raw);
+    float sm = smoothstep(0.08, 0.92, raw);
     return clamp(sm * barrelStrength * (1.0 + swellBoost * 0.18), 0.0, 1.14);
   }
 
@@ -116,18 +118,18 @@ const WAVE_VERTEX_SHADER = /* glsl */ `
     float pitch;
     float collapse;
     float barrel;
+    float lipWrap;
     float seamX;
     float seamY;
     float wallMeander;
     float chopAmp;
     float baseHeight;
-    float concaveExp;
+    float wallCup;
     float spanX;
-    float drawBackAmp;
-    float curlReach;
-    float archPeak;
-    float lipDrop;
-    float thetaMax;
+    float curlOn;
+    float archRx;
+    float archRy;
+    float phiMax;
     float faceMod;
   };
 
@@ -139,31 +141,39 @@ const WAVE_VERTEX_SHADER = /* glsl */ `
 
     float dz = z - uPeelZ;
     float worldBf = getLocalBarrelFactor(z, uTravel, uTime, uBarrelStrength, uSwellBoost, r.surge);
-    float liveBreath = 0.84 + 0.16 * sin(uTime * 1.45 + z * 0.062);
+    float liveBreath = 0.86 + 0.14 * sin(uTime * 1.45 + z * 0.062);
 
-    float jackArg = (dz + 12.5) / 14.5;
+    float jackArg = (dz + 15.0) / 12.5;
     float jackBell = exp(-jackArg * jackArg);
-    r.jack = clamp((jackBell * 0.92 + worldBf * 0.26) * uSectionEnergy * liveBreath, 0.0, 1.25);
+    r.jack = clamp((jackBell * 0.96 + worldBf * 0.22) * uSectionEnergy * liveBreath, 0.0, 1.25);
 
-    float pitchArg = dz / max(4.5, uPeelWidth);
+    float pitchArg = (dz + 2.0) / max(5.0, uPeelWidth * 0.92);
     float pitchBell = exp(-pitchArg * pitchArg);
-    r.pitch = clamp(
-      (pitchBell * 0.95 + worldBf * 0.34 * (1.0 - smoothstep(8.0, 22.0, dz))) *
-        uSectionEnergy *
-        liveBreath,
-      0.0,
-      1.25
-    );
+    float aheadMask = 1.0 - smoothstep(6.0, 18.0, dz);
+    r.pitch = clamp((pitchBell * 0.98 + worldBf * 0.16 * aheadMask) * uSectionEnergy * liveBreath, 0.0, 1.25);
 
-    float behind = smoothstep(-2.5, 11.0, dz);
+    float behind = smoothstep(1.5, 14.0, dz);
     float secondaryBreak =
-      smoothstep(0.78, 1.08, worldBf) * smoothstep(-30.0, -14.0, dz) * 0.45;
+      smoothstep(0.84, 1.08, worldBf) * smoothstep(-24.0, -10.0, dz) * 0.30;
     r.collapse = clamp((behind * uCollapseStrength + secondaryBreak) * (0.88 + 0.18 * uSwellBoost), 0.0, 1.0);
 
-    float shoulderBlend = smoothstep(-28.0, -4.0, dz);
+    float formationWindow = smoothstep(-30.0, -7.0, dz);
+    float decayWindow = 1.0 - smoothstep(4.5, 17.0, dz) * uCollapseStrength * 0.78;
     float dynamicCurl =
-      worldBf * mix(0.28, 0.78, shoulderBlend) + r.pitch * 0.74 + r.jack * 0.24 - r.collapse * 0.42;
-    r.barrel = clamp(dynamicCurl * uBarrelStrength * (1.0 + uSwellBoost * 0.18), 0.0, 1.18);
+      (worldBf * mix(0.08, 0.38, formationWindow) + r.pitch * 0.78 + r.jack * 0.26) *
+        decayWindow -
+      r.collapse * 0.38;
+    r.barrel = clamp(dynamicCurl * uBarrelStrength * (1.0 + uSwellBoost * 0.16), 0.0, 1.15);
+
+    float wrapArg = (dz + 0.5) / max(4.5, uPeelWidth * 0.74);
+    float wrapCore = exp(-wrapArg * wrapArg);
+    float openMod = 0.84 + 0.16 * sin(r.worldZ * 0.048 - uTime * 0.26 + 0.7);
+    float rawWrap =
+      (wrapCore * 0.86 + r.barrel * 0.28 * smoothstep(-16.0, -4.0, dz)) *
+      uLipWrapScale *
+      openMod *
+      (1.0 - r.collapse * 0.35);
+    r.lipWrap = clamp(rawWrap, 0.0, 1.12);
 
     float troughMeander = getTroughMeanderX(r.worldZ, uTime, uSwellBoost);
     float liveSway =
@@ -184,23 +194,23 @@ const WAVE_VERTEX_SHADER = /* glsl */ `
     float liveReefPulse = sin(uTime * 0.85 + z * 0.038) * 0.48;
     r.baseHeight =
       uWaveHeight *
-        (0.72 +
+        (0.64 +
           0.18 * (uSectionEnergy - 1.0) +
-          0.26 * r.jack +
-          0.19 * r.pitch +
-          0.13 * r.surge -
-          0.22 * r.collapse) +
+          0.30 * r.jack +
+          0.24 * r.pitch +
+          0.12 * r.surge -
+          0.28 * r.collapse) +
       (coprimeHeight + liveReefPulse) * (1.0 + uSwellBoost * 0.35);
 
-    float curlTarget = clamp(r.barrel * 0.85 + r.pitch * 0.48, 0.0, 1.18);
     r.chopAmp = 1.0 + r.surge * 0.38 + uSwellBoost * 0.32 + r.collapse * 0.95 + r.pitch * 0.24;
-    r.concaveExp = clamp(1.36 + 0.42 * r.jack + 0.38 * r.barrel + 0.14 * r.surge - 0.36 * r.collapse, 1.18, 2.32);
-    r.spanX = 19.0 - 1.9 * r.barrel - 1.1 * r.jack - 0.75 * r.surge + r.collapse * 1.65;
-    r.drawBackAmp = 0.18 * r.barrel + 0.09 * r.jack + 0.05 * r.surge;
-    r.curlReach = mix(1.55, 10.8, curlTarget) * (1.0 - r.collapse * 0.48) + r.surge * 0.7;
-    r.archPeak = mix(0.32, 2.75, curlTarget) * (1.0 - r.collapse * 0.68) + r.jack * 0.4;
-    r.lipDrop = mix(0.45, 5.55, curlTarget) + r.collapse * 2.35 + r.surge * 0.45;
-    r.thetaMax = PI * (0.48 + 0.62 * curlTarget - r.collapse * 0.25);
+    r.wallCup = clamp((r.barrel * 0.68 + r.jack * 0.38 + r.surge * 0.10) * (1.0 - r.collapse * 0.68), 0.08, 0.92);
+    r.spanX = 16.4 - 2.6 * r.wallCup - 0.5 * r.surge + r.collapse * 2.0;
+    float curlSignal = max(r.barrel * 0.74 + r.pitch * 0.42, r.collapse * 0.88);
+    r.curlOn = smoothstep(0.16, 0.58, curlSignal);
+    r.archRx = mix(0.65, 4.75, clamp(r.barrel * 0.76 + r.pitch * 0.34, 0.0, 1.05)) * (1.0 - r.collapse * 0.44) + r.surge * 0.35;
+    r.archRy = mix(0.40, 3.25, clamp(r.barrel * 0.78 + r.jack * 0.24, 0.0, 1.05)) * (1.0 - r.collapse * 0.86) + r.surge * 0.22;
+    float phiBase = PI * mix(0.10, 1.36, clamp(r.lipWrap, 0.0, 1.0));
+    r.phiMax = mix(phiBase, PI * 0.82, smoothstep(0.25, 0.92, r.collapse));
     r.faceMod = 0.52 + 0.48 * (1.0 - min(r.barrel, 1.0) * 0.22);
     return r;
   }
@@ -217,32 +227,47 @@ const WAVE_VERTEX_SHADER = /* glsl */ `
 
     float x = 0.0;
     float y = 0.0;
-    float collapsedDrop = r.collapse * smoothstep(0.32, 1.0, u);
+    float collapsedDrop = r.collapse * smoothstep(0.35, 1.0, u);
 
     if (u <= 0.68) {
       float t = max(u / 0.68, 0.0);
-      float heightCurve = t > 0.0001 ? pow(t, r.concaveExp) : 0.0;
-      y = r.seamY * (1.0 - t * 0.72) + r.baseHeight * heightCurve - collapsedDrop * 1.15;
-      float drawBack = sin(t * PI) * r.drawBackAmp;
-      x = meanderX + r.spanX * (t - drawBack) - collapsedDrop * 2.1;
+      float xCurve = mix(t, sin(t * PI * 0.5), r.wallCup);
+      float yLin = t > 0.0001 ? pow(t, 1.42) : 0.0;
+      float yCurve = mix(yLin, 1.0 - cos(t * PI * 0.5), r.wallCup);
+      x = meanderX + r.spanX * xCurve - collapsedDrop * 1.4;
+      y = r.seamY * (1.0 - t * 0.72) + r.baseHeight * yCurve - collapsedDrop * 0.85;
     } else {
       float t = clamp((u - 0.68) / 0.32, 0.0, 1.0);
-      float spineX = meanderX + r.spanX;
-      float spineY = r.seamY * 0.28 + r.baseHeight;
-      float theta = t * r.thetaMax;
-      float tDrop = t > 0.0001 ? pow(t, 1.56) : 0.0;
-      float archBoost = sin(t * PI * 0.88) * r.archPeak * 1.15;
-      float throwExt = t * (r.curlReach * 0.24 + r.collapse * 4.4);
-      x = spineX - sin(theta) * r.curlReach - throwExt;
-      y = spineY + archBoost - tDrop * r.lipDrop - r.collapse * (0.8 + t * 1.6);
+      float spineX = meanderX + r.spanX - r.collapse * 1.4;
+      float spineY = r.seamY * 0.28 + r.baseHeight - r.collapse * 0.85;
 
-      // Organic visual-only chandelier scalloping along the overhanging lip tip (never touches u <= 0.68 physics)
-      float edgeScallop = smoothstep(0.80, 1.0, u) * clamp(r.barrel + r.pitch * 0.6, 0.0, 1.0);
-      float scallop = sin(r.worldZ * 0.68 + uTime * 2.2) * 0.34
-                    + cos(r.worldZ * 1.43 - uTime * 3.1 + 1.3) * 0.22
-                    + sin(r.worldZ * 2.35 + uTime * 4.0 + 0.7) * 0.12;
-      y -= scallop * edgeScallop * 0.85;
-      x -= scallop * edgeScallop * 0.55;
+      // Unbroken green swell crest rounds gently down the back (+X)
+      float xBack = spineX + t * 3.4;
+      float yBack = spineY + sin(t * PI * 0.72) * 0.55 - t * t * 1.45;
+
+      // C1-continuous elliptical-ballistic arch: NEVER folds backward (+X)!
+      float phi = t * r.phiMax;
+      float phiC = min(phi, PI);
+      float ex = max(0.0, phi - PI);
+      float arcX = 1.0 - cos(phiC) + 0.28 * ex * ex;
+      float arcY = sin(phiC) - ex - 0.28 * ex * ex;
+
+      float boreSlide = r.collapse * t * 3.8;
+      float boreDrop = r.collapse * (0.25 + t * 2.15);
+      float xCurl = spineX - arcX * r.archRx - boreSlide;
+      float yCurl = spineY + arcY * r.archRy - boreDrop;
+
+      x = mix(xBack, xCurl, r.curlOn);
+      y = mix(yBack, yCurl, r.curlOn);
+      float floorY = r.collapse > 0.35 ? r.seamY + 0.18 : r.seamY - 0.22;
+      y = max(floorY, y);
+
+      // Organic visual-only chandelier scalloping along the overhanging lip tip (low-freq to avoid Nyquist sawtooth)
+      float edgeScallop = smoothstep(0.82, 1.0, u) * r.curlOn * clamp(r.barrel + r.pitch * 0.5, 0.0, 1.0);
+      float scallop = sin(r.worldZ * 0.28 + uTime * 1.3) * 0.26
+                    + cos(r.worldZ * 0.52 - uTime * 1.7 + 1.1) * 0.14;
+      y -= scallop * edgeScallop * 0.45;
+      x -= scallop * edgeScallop * 0.30;
     }
 
     float edgeFade = smoothstep(0.0, 0.22, u);
@@ -274,6 +299,7 @@ const WAVE_VERTEX_SHADER = /* glsl */ `
     vSurge = row.surge;
     vPitch = row.pitch;
     vCollapse = row.collapse;
+    vCurlOn = row.curlOn;
     vNormal = normalize(mat3(modelMatrix) * n);
 
     vec4 worldPosition = modelMatrix * vec4(p0, 1.0);
@@ -304,6 +330,7 @@ const WAVE_FRAGMENT_SHADER = /* glsl */ `
   varying float vSurge;
   varying float vPitch;
   varying float vCollapse;
+  varying float vCurlOn;
 
   float hash(vec2 p) {
     return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453123);
@@ -510,6 +537,17 @@ const WAVE_FRAGMENT_SHADER = /* glsl */ `
       }
     }
 
+    // Organic pixel-resolution seafoam feathering along the breaking overhanging lip edge (eliminates hard polygon cutout)
+    if (u > 0.90 && vCurlOn > 0.25) {
+      float tipT = smoothstep(0.90, 1.0, u);
+      float tear = fbm3(vec2(worldZ * 0.52 - uTime * 0.65, u * 11.0 - uTime * 1.35));
+      float fineTear = noise(vec2(worldZ * 1.85 - uTime * 1.25, u * 26.0));
+      float feather = (1.0 - tipT) + (tear * 0.68 + fineTear * 0.32 - 0.38) * 0.95 * vCurlOn;
+      if (feather < 0.30 * tipT) discard;
+      float rimBoost = smoothstep(0.48, 0.30, feather / max(0.001, tipT)) * vCurlOn;
+      finalColor = mix(finalColor, foamWhite, clamp(rimBoost * 0.85, 0.0, 0.92));
+    }
+
     // Smooth color/reflection/normal match across u = 0 seam with outerOcean (eliminates dark trough crease)
     if (u < 0.22) {
       float seamBlend = 1.0 - smoothstep(0.0, 0.22, u);
@@ -519,10 +557,14 @@ const WAVE_FRAGMENT_SHADER = /* glsl */ `
       float seamFresnel = 0.02 + 0.98 * pow(1.0 - seamNdv, 4.2);
       vec3 seamSkyRefl = sampleSky(reflect(-V, flatN));
       vec3 farLagoon = uDeepColor * vec3(0.68, 0.88, 1.08);
-      vec3 seamWater = mix(farLagoon, uDeepColor * vec3(0.76, 0.94, 1.08), 0.92) * (0.78 + 0.28 * seamNdl);
-      seamWater = mix(seamWater, seamSkyRefl, clamp(seamFresnel * 0.58, 0.0, 0.58));
+      vec3 swellTint = mix(farLagoon, uDeepColor * vec3(0.76, 0.94, 1.08), 0.96);
+      float crestMask = smoothstep(0.06, 0.44, vWorldPos.y);
+      vec3 seamWater = mix(swellTint, uMidColor * vec3(0.92, 1.06, 1.08), crestMask * (0.28 + 0.14 * uSwellBoost));
+      seamWater *= (0.78 + 0.28 * seamNdl);
+      seamWater = mix(seamWater, seamSkyRefl, clamp(seamFresnel * 0.62, 0.0, 0.64));
       seamWater += uSunColor * (specBroad + specSharp * 0.72);
-      finalColor = mix(finalColor, seamWater, seamBlend * 0.92);
+      seamWater += uMintColor * crestMask * 0.06;
+      finalColor = mix(finalColor, seamWater, seamBlend);
     }
 
     // Blend seamlessly into sunlit horizon atmosphere fog
@@ -784,6 +826,7 @@ export function createWaveVisuals(): WaveVisuals {
       uPeelWidth: { value: 11.5 },
       uSectionEnergy: { value: 1.0 },
       uCollapseStrength: { value: 0.85 },
+      uLipWrapScale: { value: 1.0 },
       uSunDir: { value: new THREE.Vector3(0.45, 0.44, -0.78).normalize() },
       uSunColor: { value: new THREE.Color(0xfff6dc) },
       uSkyZenith: { value: new THREE.Color(0x1f8fe3) },
@@ -1113,7 +1156,7 @@ export function createWaveVisuals(): WaveVisuals {
   const tmpPos = new THREE.Vector3();
   const tmpNorm = new THREE.Vector3();
   const dummy = new THREE.Object3D();
-  const tmpProfile: WaveBreakProfile = { jack: 0, pitch: 0, collapse: 0, barrel: 0 };
+  const tmpProfile: WaveBreakProfile = { jack: 0, pitch: 0, collapse: 0, barrel: 0, lipWrap: 0 };
 
   function update(params: WaveEvalParams, theme: AtmosphereTheme, inBarrelBlend = 0) {
     const swellBoost = params.swellBoost ?? 0;
@@ -1129,6 +1172,7 @@ export function createWaveVisuals(): WaveVisuals {
     waveMaterial.uniforms.uPeelWidth.value = params.peelWidth ?? 11.5;
     waveMaterial.uniforms.uSectionEnergy.value = params.sectionEnergy ?? 1.0;
     waveMaterial.uniforms.uCollapseStrength.value = params.collapseStrength ?? 0.85;
+    waveMaterial.uniforms.uLipWrapScale.value = params.lipWrapScale ?? 1.0;
     waveMaterial.uniforms.uSunDir.value.copy(theme.sunDir);
     waveMaterial.uniforms.uSunColor.value.copy(theme.sunColor);
     waveMaterial.uniforms.uSkyZenith.value.copy(theme.skyZenith);
@@ -1160,16 +1204,18 @@ export function createWaveVisuals(): WaveVisuals {
       getWaveBreakProfile(z, params, tmpProfile);
 
       const lipActive = Math.max(tmpProfile.barrel, tmpProfile.pitch * 1.1, tmpProfile.collapse * 0.72);
-      if (lipActive < 0.22) {
+      if (lipActive < 0.26) {
         dummy.scale.setScalar(0.001);
         dummy.position.set(0, -10, z);
       } else {
         const bf = sampleWavePoint(seed.u, z, params, tmpPos);
         const surge = getWaveSurgeFactor(z, params.travelDist, params.time, swellBoost);
         const pulse = 0.84 + Math.sin(params.time * 4.8 + seed.phase) * 0.19;
+        const activeFade = THREE.MathUtils.smoothstep(lipActive, 0.24, 0.65);
         const s =
           seed.baseScale *
           pulse *
+          activeFade *
           (0.26 + tmpProfile.pitch * 0.72 + bf * 0.56 + surge * 0.20 + swellBoost * 0.16);
 
         dummy.position.set(
@@ -1225,10 +1271,18 @@ export function createWaveVisuals(): WaveVisuals {
       const z = WAVE_Z_MIN + relZ;
       getWaveBreakProfile(z, params, tmpProfile);
 
-      const impactActive = Math.max(
-        THREE.MathUtils.smoothstep(tmpProfile.barrel, 0.42, 0.92),
-        THREE.MathUtils.smoothstep(tmpProfile.collapse, 0.22, 0.68) * 0.85
-      );
+      const impactActive =
+        seed.u < 0.5
+          ? Math.max(
+              THREE.MathUtils.smoothstep(tmpProfile.lipWrap, 0.72, 1.05) *
+                THREE.MathUtils.smoothstep(tmpProfile.barrel, 0.45, 0.9),
+              THREE.MathUtils.smoothstep(tmpProfile.collapse, 0.22, 0.68) * 0.88
+            )
+          : Math.max(
+              THREE.MathUtils.smoothstep(tmpProfile.barrel, 0.4, 0.88),
+              THREE.MathUtils.smoothstep(tmpProfile.pitch, 0.35, 0.85) * 0.85,
+              THREE.MathUtils.smoothstep(tmpProfile.collapse, 0.22, 0.68) * 0.85
+            );
       if (impactActive < 0.08) {
         dummy.scale.setScalar(0.001);
         dummy.position.set(0, -10, z);
@@ -1256,14 +1310,14 @@ export function createWaveVisuals(): WaveVisuals {
       const ray = godRays[i];
       ray.visible = bf > 0.30 || inBarrelBlend > 0.10;
       if (ray.visible) {
-        ray.position.set(tmpPos.x - 1.0, tmpPos.y + 1.6, rayZ);
+        ray.position.set(tmpPos.x - 1.8, tmpPos.y + 2.2, rayZ);
         const s = 0.92 + bf * 0.48 + swellBoost * 0.18 + inBarrelBlend * 0.32;
         ray.scale.set(s, s * 1.12, 1);
       }
     }
 
     // Position soft misty "Eye of the Barrel" exit glow inside the hollow mouth opening
-    const exitZ = -22;
+    const exitZ = -18;
     const exitBf = sampleWavePoint(0.38, exitZ, params, tmpPos);
     const flareStrength = THREE.MathUtils.clamp(
       THREE.MathUtils.smoothstep(exitBf, 0.28, 0.86) * 0.30 + inBarrelBlend * 0.68,
@@ -1272,7 +1326,7 @@ export function createWaveVisuals(): WaveVisuals {
     );
     exitFlare.visible = flareStrength > 0.02;
     if (exitFlare.visible) {
-      exitFlare.position.set(tmpPos.x - 0.6, Math.max(2.0, tmpPos.y + 0.65), exitZ);
+      exitFlare.position.set(tmpPos.x - 2.0, Math.max(2.6, tmpPos.y + 1.6), exitZ);
       const flareScale = 0.92 + swellBoost * 0.12 + inBarrelBlend * 0.30;
       exitFlare.scale.set(flareScale, flareScale, 1);
       exitFlareMat.uniforms.uTime.value = params.time;

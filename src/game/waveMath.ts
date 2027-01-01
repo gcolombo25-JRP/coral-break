@@ -13,13 +13,15 @@ export interface WaveEvalParams {
   peelWidth?: number;        // Longitudinal span of the pitching lip zone
   sectionEnergy?: number;    // 0.65..1.35 height & curl multiplier for current section
   collapseStrength?: number; // 0..1 how strongly whitewater collapses behind peelZ
+  lipWrapScale?: number;     // 0..1.15 how far the left lip wraps downward (low = open left side)
 }
 
 export interface WaveBreakProfile {
   jack: number;     // 0..1.25 green face standing up / jacking before break
   pitch: number;    // 0..1.25 active pitching / throwing lip peak
   collapse: number; // 0..1 broken whitewater soup collapsing behind peelZ
-  barrel: number;   // 0..1.18 hollow tube curl intensity
+  barrel: number;   // 0..1.15 hollow tube curl intensity
+  lipWrap: number;  // 0..1.12 left-edge wrap depth (0 = open crest, 0.5 = half-open hood, 1.0 = deep barrel)
 }
 
 export interface WaveSample {
@@ -58,19 +60,18 @@ export interface WaveRowCache {
   pitch: number;
   collapse: number;
   barrel: number;
+  lipWrap: number;
   seamX: number;
   seamY: number;
   wallMeander: number;
   chopAmp: number;
   baseHeight: number;
-  concaveExp: number;
+  wallCup: number;
   spanX: number;
-  drawBackAmp: number;
-  curlTarget: number;
-  curlReach: number;
-  archPeak: number;
-  lipDrop: number;
-  thetaMax: number;
+  curlOn: number;
+  archRx: number;
+  archRy: number;
+  phiMax: number;
   faceMod: number;
 }
 
@@ -179,7 +180,7 @@ export function getLocalBarrelFactor(
   const harmonic = Math.cos(worldZ * 0.113 - time * 0.22 - 0.7) * 0.26;
   const surge = getWaveSurgeFactor(z, travelDist, time, swellBoost);
   const raw = primary + secondary + harmonic + surge * 0.32;
-  const smooth = THREE.MathUtils.smoothstep(raw, -0.14, 0.78);
+  const smooth = THREE.MathUtils.smoothstep(raw, 0.08, 0.92);
   return THREE.MathUtils.clamp(
     smooth * barrelStrength * (1.0 + swellBoost * 0.18),
     0,
@@ -189,9 +190,9 @@ export function getLocalBarrelFactor(
 
 /**
  * Evaluates the live breaking lifecycle at surfer-relative `z`:
- * - Ahead of peelZ (dz < 0): unbroken green shoulder -> jacking up steeply
- * - At peelZ (dz ≈ 0): active pitching / throwing lip & hollow barrel pocket
- * - Behind peelZ (dz > 0): lip collapses into churning whitewater soup
+ * - Ahead of peelZ (dz < 0): unbroken green shoulder -> jacking up steeply (barrel start)
+ * - At peelZ (dz ≈ 0): active pitching / throwing lip & cavernous hollow barrel pocket
+ * - Behind peelZ (dz > 0): lip collapses into churning whitewater bore (barrel end)
  *
  * Writes directly into `out` to avoid per-frame allocations.
  */
@@ -209,65 +210,78 @@ export function getWaveBreakProfile(
     peelWidth = 11.5,
     sectionEnergy = 1.0,
     collapseStrength = 0.85,
+    lipWrapScale = 1.0,
   } = params;
 
+  const worldZ = z - travelDist;
   const dz = z - peelZ;
   const worldBf = getLocalBarrelFactor(z, travelDist, time, barrelStrength, swellBoost);
-  const liveBreath = 0.84 + 0.16 * Math.sin(time * 1.45 + z * 0.062);
+  const liveBreath = 0.86 + 0.14 * Math.sin(time * 1.45 + z * 0.062);
 
-  // Jack-up wave energy swelling ahead of the active breaking point
-  const jackArg = (dz + 12.5) / 14.5;
+  // Jack-up wave energy swelling ahead of the active breaking point (barrel start)
+  const jackArg = (dz + 15.0) / 12.5;
   const jackBell = Math.exp(-jackArg * jackArg);
   const jack = THREE.MathUtils.clamp(
-    (jackBell * 0.92 + worldBf * 0.26) * sectionEnergy * liveBreath,
+    (jackBell * 0.96 + worldBf * 0.22) * sectionEnergy * liveBreath,
     0,
     1.25
   );
 
   // Sharp pitching / throwing lip peak right around peelZ
-  const pitchArg = dz / Math.max(4.5, peelWidth);
+  const pitchArg = (dz + 2.0) / Math.max(5.0, peelWidth * 0.92);
   const pitchBell = Math.exp(-pitchArg * pitchArg);
+  const aheadMask = 1.0 - THREE.MathUtils.smoothstep(dz, 6.0, 18.0);
   const pitch = THREE.MathUtils.clamp(
-    (pitchBell * 0.95 + worldBf * 0.34 * (1 - THREE.MathUtils.smoothstep(dz, 8, 22))) *
-      sectionEnergy *
-      liveBreath,
+    (pitchBell * 0.98 + worldBf * 0.16 * aheadMask) * sectionEnergy * liveBreath,
     0,
     1.25
   );
 
-  // Broken whitewater soup surging behind the peeling lip
-  const behind = THREE.MathUtils.smoothstep(dz, -2.5, 11.0);
+  // Broken whitewater bore surging behind the peeling lip (barrel end)
+  const behind = THREE.MathUtils.smoothstep(dz, 1.5, 14.0);
   // Secondary localized whitewater pockets down the line even far behind/ahead
   const secondaryBreak =
-    THREE.MathUtils.smoothstep(worldBf, 0.78, 1.08) *
-    THREE.MathUtils.smoothstep(dz, -30, -14) *
-    0.45;
+    THREE.MathUtils.smoothstep(worldBf, 0.84, 1.08) *
+    THREE.MathUtils.smoothstep(dz, -24.0, -10.0) *
+    0.30;
   const collapse = THREE.MathUtils.clamp(
     (behind * collapseStrength + secondaryBreak) * (0.88 + 0.18 * swellBoost),
     0,
     1.0
   );
 
-  // Effective barrel curl: open shoulder stays friendly, jack/pitch zone hollows deeply
-  const shoulderBlend = THREE.MathUtils.smoothstep(dz, -28, -4);
+  // Effective barrel curl: unbroken shoulder stays clean, jack/pitch zone hollows deeply, ends dissolve smoothly
+  const formationWindow = THREE.MathUtils.smoothstep(dz, -30.0, -7.0);
+  const decayWindow = 1.0 - THREE.MathUtils.smoothstep(dz, 4.5, 17.0) * collapseStrength * 0.78;
   const dynamicCurl =
-    worldBf * THREE.MathUtils.lerp(0.28, 0.78, shoulderBlend) +
-    pitch * 0.74 +
-    jack * 0.24 -
-    collapse * 0.42;
+    (worldBf * THREE.MathUtils.lerp(0.08, 0.38, formationWindow) + pitch * 0.78 + jack * 0.26) *
+      decayWindow -
+    collapse * 0.38;
   const barrel = THREE.MathUtils.clamp(
-    dynamicCurl * barrelStrength * (1.0 + swellBoost * 0.18),
+    dynamicCurl * barrelStrength * (1.0 + swellBoost * 0.16),
     0,
-    1.18
+    1.15
   );
+
+  // Decoupled left-lip wrap: keeps barrel start, exit mouth, and peeling/jacking sections genuinely open on the left
+  const wrapArg = (dz + 0.5) / Math.max(4.5, peelWidth * 0.74);
+  const wrapCore = Math.exp(-wrapArg * wrapArg);
+  const openMod = 0.84 + 0.16 * Math.sin(worldZ * 0.048 - time * 0.26 + 0.7);
+  const rawWrap =
+    (wrapCore * 0.86 + barrel * 0.28 * THREE.MathUtils.smoothstep(dz, -16.0, -4.0)) *
+    lipWrapScale *
+    openMod *
+    (1.0 - collapse * 0.35);
+  const lipWrap = THREE.MathUtils.clamp(rawWrap, 0, 1.12);
 
   out.jack = jack;
   out.pitch = pitch;
   out.collapse = collapse;
   out.barrel = barrel;
+  out.lipWrap = lipWrap;
 }
 
-const _rowProfile: WaveBreakProfile = { jack: 0, pitch: 0, collapse: 0, barrel: 0 };
+const _rowProfile: WaveBreakProfile = { jack: 0, pitch: 0, collapse: 0, barrel: 0, lipWrap: 0 };
 
 /**
  * Prepares all Z-dependent wave cross-section coefficients into `out` once per row.
@@ -286,6 +300,7 @@ export function prepareWaveRow(
   const pitch = _rowProfile.pitch;
   const collapse = _rowProfile.collapse;
   const bf = _rowProfile.barrel;
+  const lipWrap = _rowProfile.lipWrap;
 
   const troughMeander = getTroughMeanderX(worldZ, time, swellBoost);
   const liveSway =
@@ -307,15 +322,37 @@ export function prepareWaveRow(
   const liveReefPulse = Math.sin(time * 0.85 + z * 0.038) * 0.48;
   const baseHeight =
     waveHeight *
-      (0.72 +
+      (0.64 +
         0.18 * (sectionEnergy - 1.0) +
-        0.26 * jack +
-        0.19 * pitch +
-        0.13 * surge -
-        0.22 * collapse) +
+        0.30 * jack +
+        0.24 * pitch +
+        0.12 * surge -
+        0.28 * collapse) +
     (coprimeHeight + liveReefPulse) * (1.0 + swellBoost * 0.35);
 
-  const curlTarget = THREE.MathUtils.clamp(bf * 0.85 + pitch * 0.48, 0, 1.18);
+  const wallCup = THREE.MathUtils.clamp(
+    (bf * 0.68 + jack * 0.38 + surge * 0.10) * (1.0 - collapse * 0.68),
+    0.08,
+    0.92
+  );
+  const spanX = 16.4 - 2.6 * wallCup - 0.5 * surge + collapse * 2.0;
+  // Keeps broken lip forward as a whitewater bore instead of flipping over the back (+X)
+  const curlSignal = Math.max(bf * 0.74 + pitch * 0.42, collapse * 0.88);
+  const curlOn = THREE.MathUtils.smoothstep(curlSignal, 0.16, 0.58);
+  const archRx =
+    THREE.MathUtils.lerp(0.65, 4.75, THREE.MathUtils.clamp(bf * 0.76 + pitch * 0.34, 0, 1.05)) *
+      (1.0 - collapse * 0.44) +
+    surge * 0.35;
+  const archRy =
+    THREE.MathUtils.lerp(0.40, 3.25, THREE.MathUtils.clamp(bf * 0.78 + jack * 0.24, 0, 1.05)) *
+      (1.0 - collapse * 0.86) +
+    surge * 0.22;
+  const phiBase = Math.PI * THREE.MathUtils.lerp(0.10, 1.36, THREE.MathUtils.clamp(lipWrap, 0, 1.0));
+  const phiMax = THREE.MathUtils.lerp(
+    phiBase,
+    Math.PI * 0.82,
+    THREE.MathUtils.smoothstep(collapse, 0.25, 0.92)
+  );
 
   out.z = z;
   out.worldZ = worldZ;
@@ -326,26 +363,18 @@ export function prepareWaveRow(
   out.pitch = pitch;
   out.collapse = collapse;
   out.barrel = bf;
+  out.lipWrap = lipWrap;
   out.seamX = seamX;
   out.seamY = seamY;
   out.wallMeander = wallMeander;
   out.chopAmp = 1.0 + surge * 0.38 + swellBoost * 0.32 + collapse * 0.95 + pitch * 0.24;
   out.baseHeight = baseHeight;
-  out.concaveExp = THREE.MathUtils.clamp(
-    1.36 + 0.42 * jack + 0.38 * bf + 0.14 * surge - 0.36 * collapse,
-    1.18,
-    2.32
-  );
-  out.spanX = 19.0 - 1.9 * bf - 1.1 * jack - 0.75 * surge + collapse * 1.65;
-  out.drawBackAmp = 0.18 * bf + 0.09 * jack + 0.05 * surge;
-  out.curlTarget = curlTarget;
-  out.curlReach =
-    THREE.MathUtils.lerp(1.55, 10.8, curlTarget) * (1.0 - collapse * 0.48) + surge * 0.7;
-  out.archPeak =
-    THREE.MathUtils.lerp(0.32, 2.75, curlTarget) * (1.0 - collapse * 0.68) + jack * 0.4;
-  out.lipDrop =
-    THREE.MathUtils.lerp(0.45, 5.55, curlTarget) + collapse * 2.35 + surge * 0.45;
-  out.thetaMax = Math.PI * (0.48 + 0.62 * curlTarget - collapse * 0.25);
+  out.wallCup = wallCup;
+  out.spanX = spanX;
+  out.curlOn = curlOn;
+  out.archRx = archRx;
+  out.archRy = archRy;
+  out.phiMax = phiMax;
   out.faceMod = 0.52 + 0.48 * (1 - Math.min(bf, 1) * 0.22);
 
   return out;
@@ -375,27 +404,43 @@ export function sampleWaveRowPoint(
 
   let x = 0;
   let y = 0;
-  const collapsedDrop = row.collapse * THREE.MathUtils.smoothstep(u, 0.32, 1.0);
+  const collapsedDrop = row.collapse * THREE.MathUtils.smoothstep(u, 0.35, 1.0);
 
   if (u <= 0.68) {
     const t = u / 0.68;
-    const heightCurve = Math.pow(t, row.concaveExp);
-    y = row.seamY * (1.0 - t * 0.72) + row.baseHeight * heightCurve - collapsedDrop * 1.15;
-    const drawBack = Math.sin(t * Math.PI) * row.drawBackAmp;
-    x = meanderX + row.spanX * (t - drawBack) - collapsedDrop * 2.1;
+    const xCurve = THREE.MathUtils.lerp(t, Math.sin(t * Math.PI * 0.5), row.wallCup);
+    const yCurve = THREE.MathUtils.lerp(
+      Math.pow(t, 1.42),
+      1.0 - Math.cos(t * Math.PI * 0.5),
+      row.wallCup
+    );
+    x = meanderX + row.spanX * xCurve - collapsedDrop * 1.4;
+    y = row.seamY * (1.0 - t * 0.72) + row.baseHeight * yCurve - collapsedDrop * 0.85;
   } else {
     const t = (u - 0.68) / 0.32;
-    const spineX = meanderX + row.spanX;
-    const spineY = row.seamY * 0.28 + row.baseHeight;
-    const theta = t * row.thetaMax;
-    const archBoost = Math.sin(t * Math.PI * 0.88) * row.archPeak * 1.15;
-    const throwExt = t * (row.curlReach * 0.24 + row.collapse * 4.4);
-    x = spineX - Math.sin(theta) * row.curlReach - throwExt;
-    y =
-      spineY +
-      archBoost -
-      Math.pow(t, 1.56) * row.lipDrop -
-      row.collapse * (0.8 + t * 1.6);
+    const spineX = meanderX + row.spanX - row.collapse * 1.4;
+    const spineY = row.seamY * 0.28 + row.baseHeight - row.collapse * 0.85;
+
+    // Unbroken green swell crest rounds gently down the back (+X)
+    const xBack = spineX + t * 3.4;
+    const yBack = spineY + Math.sin(t * Math.PI * 0.72) * 0.55 - t * t * 1.45;
+
+    // C1-continuous elliptical-ballistic arch: NEVER folds backward (+X)!
+    const phi = t * row.phiMax;
+    const phiC = Math.min(phi, Math.PI);
+    const ex = Math.max(0, phi - Math.PI);
+    const arcX = 1.0 - Math.cos(phiC) + 0.28 * ex * ex;
+    const arcY = Math.sin(phiC) - ex - 0.28 * ex * ex;
+
+    const boreSlide = row.collapse * t * 3.8;
+    const boreDrop = row.collapse * (0.25 + t * 2.15);
+    const xCurl = spineX - arcX * row.archRx - boreSlide;
+    const yCurl = spineY + arcY * row.archRy - boreDrop;
+
+    x = THREE.MathUtils.lerp(xBack, xCurl, row.curlOn);
+    y = THREE.MathUtils.lerp(yBack, yCurl, row.curlOn);
+    const floorY = row.collapse > 0.35 ? row.seamY + 0.18 : row.seamY - 0.22;
+    if (y < floorY) y = floorY;
   }
 
   const edgeFade = THREE.MathUtils.smoothstep(u, 0.0, 0.22);
@@ -416,19 +461,18 @@ const _sharedRow: WaveRowCache = {
   pitch: 0,
   collapse: 0,
   barrel: 0,
+  lipWrap: 0,
   seamX: WAVE_SEAM_X,
   seamY: 0,
   wallMeander: 0,
   chopAmp: 1,
   baseHeight: 6,
-  concaveExp: 1.5,
-  spanX: 19,
-  drawBackAmp: 0,
-  curlTarget: 0,
-  curlReach: 2,
-  archPeak: 0.5,
-  lipDrop: 1,
-  thetaMax: Math.PI * 0.5,
+  wallCup: 0.4,
+  spanX: 16.4,
+  curlOn: 0,
+  archRx: 2.0,
+  archRy: 0.6,
+  phiMax: Math.PI * 0.5,
   faceMod: 1,
 };
 
@@ -520,6 +564,7 @@ export function sampleWaveSurface(
 
   out.insideBarrel =
     _sharedRow.barrel >= 0.48 &&
+    _sharedRow.lipWrap >= 0.36 &&
     _sharedRow.collapse <= 0.72 &&
     u >= 0.24 &&
     u <= 0.64;
@@ -530,7 +575,7 @@ export function sampleWaveSurface(
 /**
  * Determines whether the surfer at (u, airOffset, z) is cleanly tucked inside a barrel tube.
  */
-const _barrelCheck: WaveBreakProfile = { jack: 0, pitch: 0, collapse: 0, barrel: 0 };
+const _barrelCheck: WaveBreakProfile = { jack: 0, pitch: 0, collapse: 0, barrel: 0, lipWrap: 0 };
 
 export function isSurferInBarrel(
   u: number,
@@ -539,7 +584,9 @@ export function isSurferInBarrel(
   params: WaveEvalParams
 ): boolean {
   getWaveBreakProfile(z, params, _barrelCheck);
-  if (_barrelCheck.barrel < 0.48 || _barrelCheck.collapse > 0.72) return false;
+  if (_barrelCheck.barrel < 0.48 || _barrelCheck.lipWrap < 0.36 || _barrelCheck.collapse > 0.72) {
+    return false;
+  }
   // Sweet spot inside the emerald cathedral: mid-low to mid-high face, grounded or very low skim
   return u >= 0.24 && u <= 0.64 && airOffset < 1.15;
 }
