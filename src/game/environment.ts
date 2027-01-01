@@ -1,21 +1,20 @@
 import * as THREE from 'three';
+import { createSeagulls } from './seagull';
 import type { AtmosphereTheme } from './themes';
+import type { WaveEvalParams } from './waveMath';
 
 export interface EnvironmentVisuals {
   group: THREE.Group;
-  update: (time: number, dt: number, speed: number, theme: AtmosphereTheme) => void;
+  update: (
+    time: number,
+    dt: number,
+    speed: number,
+    theme: AtmosphereTheme,
+    waveParams?: WaveEvalParams,
+    surferPos?: THREE.Vector3,
+    maxBirds?: number
+  ) => void;
   dispose: () => void;
-}
-
-interface BirdEntry {
-  group: THREE.Group;
-  leftWing: THREE.Mesh;
-  rightWing: THREE.Mesh;
-  phase: number;
-  speed: number;
-  baseX: number;
-  baseY: number;
-  baseZ: number;
 }
 
 interface DolphinEntry {
@@ -168,40 +167,19 @@ export function createEnvironment(): EnvironmentVisuals {
     g.add(crown);
 
     g.position.set(isl.x, -0.3, isl.z);
+    g.traverse((obj) => {
+      obj.matrixAutoUpdate = false;
+      obj.updateMatrix();
+    });
     islandGroup.add(g);
   });
+  islandGroup.matrixAutoUpdate = false;
+  islandGroup.updateMatrix();
   group.add(islandGroup);
 
-  // 4. Stylized Soaring Seagulls
-  const birds: BirdEntry[] = [];
-  const birdMat = new THREE.MeshBasicMaterial({ color: 0xffffff, side: THREE.DoubleSide });
-  const wingGeo = new THREE.BoxGeometry(0.95, 0.08, 0.28);
-
-  for (let i = 0; i < 6; i++) {
-    const bg = new THREE.Group();
-    const lw = new THREE.Mesh(wingGeo, birdMat);
-    lw.position.x = -0.45;
-    const rw = new THREE.Mesh(wingGeo, birdMat);
-    rw.position.x = 0.45;
-    bg.add(lw, rw);
-
-    const bx = -22 + Math.random() * 28;
-    const by = 11 + Math.random() * 9;
-    const bz = -28 - i * 13;
-    bg.position.set(bx, by, bz);
-    bg.scale.setScalar(0.8 + Math.random() * 0.45);
-    group.add(bg);
-    birds.push({
-      group: bg,
-      leftWing: lw,
-      rightWing: rw,
-      phase: Math.random() * Math.PI * 2,
-      speed: 2.2 + Math.random() * 1.4,
-      baseX: bx,
-      baseY: by,
-      baseZ: bz,
-    });
-  }
+  // 4. Sculpted GPU-animated Seagull Flock (single InstancedMesh, 1 draw call)
+  const seagulls = createSeagulls();
+  group.add(seagulls.mesh);
 
   // 5. Sculpted Playful Leaping Dolphins arcing across the left emerald lagoon!
   const dolphins: DolphinEntry[] = [];
@@ -370,7 +348,15 @@ export function createEnvironment(): EnvironmentVisuals {
     });
   }
 
-  function update(time: number, dt: number, speed: number, theme: AtmosphereTheme) {
+  function update(
+    time: number,
+    dt: number,
+    speed: number,
+    theme: AtmosphereTheme,
+    waveParams?: WaveEvalParams,
+    surferPos?: THREE.Vector3,
+    maxBirds?: number
+  ) {
     // Sync sky dome & clouds smoothly with dynamic atmosphere theme
     skyMat.uniforms.uSunDir.value.copy(theme.sunDir);
     skyMat.uniforms.uZenith.value.copy(theme.skyZenith);
@@ -386,17 +372,7 @@ export function createEnvironment(): EnvironmentVisuals {
       }
     }
 
-    for (const b of birds) {
-      const flap = Math.sin(time * 5.2 + b.phase) * 0.45;
-      b.leftWing.rotation.z = flap;
-      b.rightWing.rotation.z = -flap;
-      b.group.position.x = b.baseX + Math.sin(time * 0.35 + b.phase) * 5.5;
-      b.group.position.y = b.baseY + Math.cos(time * 0.7 + b.phase) * 0.8;
-      b.group.position.z += dt * b.speed * 0.4;
-      if (b.group.position.z > 10) {
-        b.group.position.z = -110;
-      }
-    }
+    seagulls.update(time, dt, speed, waveParams, surferPos, maxBirds);
 
     // Playful parabolic dolphin jumps aligned smoothly along the leap tangent
     for (const d of dolphins) {
@@ -455,8 +431,7 @@ export function createEnvironment(): EnvironmentVisuals {
     sandMat.dispose();
     palmTrunkMat.dispose();
     palmLeafMat.dispose();
-    wingGeo.dispose();
-    birdMat.dispose();
+    seagulls.dispose();
     dolphinBodyGeo.dispose();
     dolphinBellyGeo.dispose();
     dolphinDorsalGeo.dispose();

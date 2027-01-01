@@ -1,0 +1,322 @@
+import assert from 'node:assert/strict';
+import * as THREE from 'three';
+import { createServer } from 'vite';
+
+function createRng(seed) {
+  let s = seed >>> 0;
+  return () => {
+    s = (Math.imul(s, 1664525) + 1013904223) >>> 0;
+    return s / 4294967296;
+  };
+}
+
+async function main() {
+  const server = await createServer({
+    logLevel: 'error',
+    server: { middlewareMode: true },
+    appType: 'custom',
+  });
+
+  try {
+    const noiseMod = await server.ssrLoadModule('/src/game/noiseTexture.ts');
+    const waveMod = await server.ssrLoadModule('/src/game/waveMath.ts');
+    const barrelMod = await server.ssrLoadModule('/src/game/barrelController.ts');
+    const gullMod = await server.ssrLoadModule('/src/game/seagull.ts');
+    const qualityMod = await server.ssrLoadModule('/src/game/qualityController.ts');
+
+    // 1. Noise Texture checks
+    const tex = noiseMod.createWaveNoiseTexture(256);
+    assert.equal(tex.image.width, 256, 'noise texture width should be 256');
+    assert.equal(tex.image.height, 256, 'noise texture height should be 256');
+    const data = tex.image.data;
+    assert.equal(data.length, 256 * 256 * 4, 'noise texture should be RGBA8');
+    for (let ch = 0; ch < 4; ch++) {
+      let minV = 255;
+      let maxV = 0;
+      for (let i = ch; i < data.length; i += 4) {
+        if (data[i] < minV) minV = data[i];
+        if (data[i] > maxV) maxV = data[i];
+      }
+      assert.ok(minV < 40, `channel ${ch} min too high: ${minV}`);
+      assert.ok(maxV > 200, `channel ${ch} max too low: ${maxV}`);
+    }
+    for (let ch = 0; ch < 3; ch++) {
+      let colDiff = 0;
+      let rowDiff = 0;
+      for (let y = 0; y < 256; y++) {
+        colDiff += Math.abs(data[(y * 256 + 0) * 4 + ch] - data[(y * 256 + 255) * 4 + ch]);
+      }
+      for (let x = 0; x < 256; x++) {
+        rowDiff += Math.abs(data[x * 4 + ch] - data[(255 * 256 + x) * 4 + ch]);
+      }
+      assert.ok(colDiff / 256 < 25, `channel ${ch} horizontal seam diff too high: ${colDiff / 256}`);
+      assert.ok(rowDiff / 256 < 25, `channel ${ch} vertical seam diff too high: ${rowDiff / 256}`);
+    }
+    tex.dispose();
+    console.log('✓ noiseTexture.ts verified');
+
+    // 2. waveMath checks (120+ samples across lifecycle & pinch)
+    const row = {
+      z: 0, worldZ: 0, time: 0, swellBoost: 0, surge: 0, env: 1,
+      jack: 0, pitch: 0, collapse: 0, barrel: 0, lipWrap: 0,
+      seamX: -15, seamY: 0, wallMeander: 0, chopAmp: 1, baseHeight: 6,
+      wallCup: 0.4, spanX: 16.4, curlOn: 0, archRx: 2, archRy: 0.6,
+      phiMax: Math.PI * 0.5, faceMod: 1,
+    };
+    const rowPinched = { ...row };
+    const outSurf = {
+      pos: new THREE.Vector3(),
+      normal: new THREE.Vector3(0, 1, 0),
+      barrel: 0, pitch: 0, collapse: 0, foam: 0, insideBarrel: false,
+    };
+    const baseParams = {
+      travelDist: 123.4,
+      time: 4.5,
+      waveHeight: 6.8,
+      barrelStrength: 1.05,
+      swellBoost: 0.2,
+      peelZ: 4.0,
+      peelWidth: 12.2,
+      sectionEnergy: 1.24,
+      collapseStrength: 0.72,
+      lipWrapScale: 1.12,
+    };
+
+    const us = [0, 0.2, 0.42, 0.68, 0.85, 1.0];
+    const zs = [-95, -72, -40, 0, 24];
+    const amps = [0, 0.3, 0.65, 1];
+    const pinches = [0, 0.5, 0.9];
+    let sampleCount = 0;
+
+    for (const lifeAmp of amps) {
+      for (const barrelPinch of pinches) {
+        for (const z of zs) {
+          const p = { ...baseParams, lifeAmp, barrelPinch };
+          waveMod.prepareWaveRow(z, p, row);
+          assert.ok(Number.isFinite(row.baseHeight) && Number.isFinite(row.archRx), 'finite row');
+          for (const u of us) {
+            waveMod.sampleWaveSurface(u, z, p, outSurf);
+            sampleCount++;
+            assert.ok(
+              Number.isFinite(outSurf.pos.x) && Number.isFinite(outSurf.pos.y) && Number.isFinite(outSurf.pos.z),
+              `finite pos at u=${u}, z=${z}, amp=${lifeAmp}`
+            );
+            assert.ok(
+              Number.isFinite(outSurf.normal.x) && Number.isFinite(outSurf.normal.y) && Number.isFinite(outSurf.normal.z),
+              `finite normal at u=${u}, z=${z}, amp=${lifeAmp}`
+            );
+            if (lifeAmp === 0 || z === -95) {
+              assert.ok(
+                Math.abs(outSurf.pos.y - row.seamY) < 0.05,
+                `expected flat seam at amp=${lifeAmp} z=${z} u=${u}: y=${outSurf.pos.y} seamY=${row.seamY}`
+              );
+            }
+          }
+        }
+      }
+    }
+    assert.ok(sampleCount >= 120, `expected >=120 samples, got ${sampleCount}`);
+    assert.equal(
+      waveMod.isSurferInBarrel(0.42, 0, 0, { ...baseParams, lifeAmp: 0.25 }),
+      false,
+      'surfer should not be in barrel when lifeAmp=0.25'
+    );
+    waveMod.prepareWaveRow(0, { ...baseParams, lifeAmp: 1, barrelPinch: 0 }, row);
+    waveMod.prepareWaveRow(0, { ...baseParams, lifeAmp: 1, barrelPinch: 0.8 }, rowPinched);
+    assert.ok(rowPinched.archRx < row.archRx, `pinch should shrink archRx (${rowPinched.archRx} < ${row.archRx})`);
+    assert.ok(rowPinched.archRy < row.archRy, `pinch should shrink archRy (${rowPinched.archRy} < ${row.archRy})`);
+    console.log(`✓ waveMath.ts verified (${sampleCount} samples)`);
+
+    // 3. BarrelController checks (500 deterministic runs: 6:4 long vs short sustain)
+    const ctrl = new barrelMod.BarrelController();
+    const rng = createRng(42);
+    const archs = new Set();
+    let minHold = Infinity;
+    let maxHold = -Infinity;
+    let longCount = 0;
+    let shortCount = 0;
+    let longHoldSum = 0;
+    let shortHoldSum = 0;
+    let maxShortHold = -Infinity;
+    let minLongHold = Infinity;
+    let sawReopen = false;
+    let sawSpit = false;
+    const bOut = {
+      subPhase: 'none', archetype: 'classic_tube', lengthClass: 'long', active: false, completed: false,
+      nextSectionHint: 'peeling', targetPeelZ: 0, targetPeelWidth: 12, targetEnergy: 1,
+      targetCollapse: 0.7, targetLipWrap: 0.6, peelLerp: 1, barrelPhase: 0, barrelPinch: 0,
+      barrelSpit: 0, barrelCeilingRib: 0.7, holdSeconds: 0, spitTriggered: false, reopenTriggered: false,
+    };
+
+    for (let r = 0; r < 500; r++) {
+      const waveSet = 1 + (r % 4);
+      const swellBoost = (r % 5) * 0.2;
+      ctrl.start(waveSet, swellBoost, 10, rng);
+      let elapsed = 0;
+      let completed = false;
+      for (let step = 0; step < 30 * 30; step++) {
+        const dt = 1 / 30;
+        elapsed += dt;
+        ctrl.step(
+          { dt, elapsedTime: elapsed, inBarrel: r % 2 === 0, surferSpeed: 28, baseSpeed: 24, crouching: r % 3 === 0, waveSet, swellBoost },
+          bOut,
+          rng
+        );
+        archs.add(bOut.archetype);
+        assert.ok(Number.isFinite(bOut.barrelPinch) && Number.isFinite(bOut.targetPeelZ), 'finite barrel out');
+        if (bOut.reopenTriggered) sawReopen = true;
+        if (bOut.spitTriggered) sawSpit = true;
+        if (bOut.completed) {
+          completed = true;
+          break;
+        }
+      }
+      assert.ok(completed, `barrel run ${r} did not complete within 30s`);
+      assert.equal(bOut.lengthClass, ctrl.getLengthClass(), 'lengthClass mismatch');
+      if (bOut.lengthClass === 'long') {
+        longCount++;
+        longHoldSum += bOut.holdSeconds;
+        if (bOut.holdSeconds < minLongHold) minLongHold = bOut.holdSeconds;
+      } else {
+        shortCount++;
+        shortHoldSum += bOut.holdSeconds;
+        if (bOut.holdSeconds > maxShortHold) maxShortHold = bOut.holdSeconds;
+      }
+      if (bOut.holdSeconds < minHold) minHold = bOut.holdSeconds;
+      if (bOut.holdSeconds > maxHold) maxHold = bOut.holdSeconds;
+    }
+    const longRatio = longCount / 500;
+    const shortMean = shortHoldSum / Math.max(1, shortCount);
+    const longMean = longHoldSum / Math.max(1, longCount);
+    assert.equal(archs.size, 4, `expected all 4 archetypes, got ${[...archs].join(',')}`);
+    assert.ok(longRatio >= 0.54 && longRatio <= 0.66, `expected long ratio near 0.60, got ${longRatio.toFixed(3)}`);
+    assert.ok(shortMean < 3.8, `expected shortMean < 3.8, got ${shortMean.toFixed(2)}`);
+    assert.ok(longMean > 6.5, `expected longMean > 6.5, got ${longMean.toFixed(2)}`);
+    assert.ok(maxShortHold < 4.5, `expected maxShortHold < 4.5, got ${maxShortHold.toFixed(2)}`);
+    assert.ok(minLongHold >= 5.0, `expected minLongHold >= 5.0, got ${minLongHold.toFixed(2)}`);
+    assert.ok(sawReopen, 'expected reopening to trigger');
+    assert.ok(sawSpit, 'expected spitTriggered to fire');
+
+    // 3b. Wave section transitions (1,000 trials: 8:2 barrel spawn ratio)
+    const sectionRng = createRng(1337);
+    let jackBarrel = 0;
+    let peelBarrel = 0;
+    for (let i = 0; i < 1000; i++) {
+      const fromJack = barrelMod.pickNextWaveSection('jacking', sectionRng);
+      assert.ok(fromJack === 'barrel' || fromJack === 'peeling', `unexpected jacking next: ${fromJack}`);
+      if (fromJack === 'barrel') jackBarrel++;
+
+      const fromPeel = barrelMod.pickNextWaveSection('peeling', sectionRng);
+      assert.ok(
+        fromPeel === 'barrel' || fromPeel === 'jacking' || fromPeel === 'shoulder',
+        `unexpected peeling next: ${fromPeel}`
+      );
+      if (fromPeel === 'barrel') peelBarrel++;
+
+      assert.equal(barrelMod.pickNextWaveSection('shoulder', sectionRng), 'jacking');
+      assert.equal(barrelMod.pickNextWaveSection('dissipating', sectionRng), 'forming');
+      const fromForm = barrelMod.pickNextWaveSection('forming', sectionRng);
+      assert.ok(fromForm === 'jacking' || fromForm === 'shoulder', `unexpected forming next: ${fromForm}`);
+      const fromClose = barrelMod.pickNextWaveSection('closeout', sectionRng);
+      assert.ok(
+        fromClose === 'dissipating' || fromClose === 'peeling' || fromClose === 'shoulder',
+        `unexpected closeout next: ${fromClose}`
+      );
+    }
+    const jackRatio = jackBarrel / 1000;
+    const peelRatio = peelBarrel / 1000;
+    assert.ok(jackRatio >= 0.75 && jackRatio <= 0.85, `expected jacking barrel ratio near 0.80, got ${jackRatio.toFixed(3)}`);
+    assert.ok(peelRatio >= 0.75 && peelRatio <= 0.85, `expected peeling barrel ratio near 0.80, got ${peelRatio.toFixed(3)}`);
+    console.log(
+      `✓ barrelController.ts verified (long:short=${longCount}:${shortCount} [${(longRatio * 100).toFixed(1)}%], shortMean=${shortMean.toFixed(2)}s [max ${maxShortHold.toFixed(2)}s], longMean=${longMean.toFixed(2)}s [min ${minLongHold.toFixed(2)}s], hold ${minHold.toFixed(2)}s..${maxHold.toFixed(2)}s, spawn jack=${(jackRatio * 100).toFixed(1)}% peel=${(peelRatio * 100).toFixed(1)}%)`
+    );
+
+    // 4. Seagull checks
+    const flock = gullMod.createSeagulls();
+    assert.ok(flock.mesh instanceof THREE.InstancedMesh, 'seagulls must be a single InstancedMesh');
+    assert.ok(
+      flock.triangleCount >= 450 && flock.triangleCount <= 950,
+      `expected triangleCount in [450, 950], got ${flock.triangleCount}`
+    );
+    const partAttr = flock.mesh.geometry.attributes.aPartData;
+    const posAttr = flock.mesh.geometry.attributes.position;
+    const nrmAttr = flock.mesh.geometry.attributes.normal;
+    const partsSeen = new Set();
+    let bodyDotSum = 0;
+    let bodyDotCnt = 0;
+    let headDotSum = 0;
+    let headDotCnt = 0;
+
+    for (let i = 0; i < partAttr.count; i++) {
+      const partId = Math.round(partAttr.getX(i));
+      partsSeen.add(partId);
+      const x = posAttr.getX(i);
+      const y = posAttr.getY(i);
+      const z = posAttr.getZ(i);
+      const nx = nrmAttr.getX(i);
+      const ny = nrmAttr.getY(i);
+      const nz = nrmAttr.getZ(i);
+      if (partId === 0) {
+        bodyDotSum += x * nx + y * ny + z * nz;
+        bodyDotCnt++;
+      } else if (partId === 1) {
+        const dx = x;
+        const dy = y - 0.145;
+        const dz = z + 0.45;
+        if (Math.hypot(dx, dy, dz) < 0.17) {
+          headDotSum += dx * nx + dy * ny + dz * nz;
+          headDotCnt++;
+        }
+      }
+    }
+    for (const pId of [0, 1, 2, 3, 4]) {
+      assert.ok(partsSeen.has(pId), `missing seagull partId ${pId}`);
+    }
+    assert.ok(bodyDotSum / bodyDotCnt > 0, `body normals inverted: avg dot ${bodyDotSum / bodyDotCnt}`);
+    assert.ok(headDotSum / headDotCnt > 0, `head normals inverted: avg dot ${headDotSum / headDotCnt}`);
+    assert.ok(flock.mesh.geometry.attributes.color, 'missing vertex colors');
+
+    const surferPos = new THREE.Vector3(0, 2, 0);
+    for (let f = 0; f < 10; f++) {
+      flock.update(f * (1 / 60), 1 / 60, 26, baseParams, surferPos, 16);
+    }
+    const matArr = flock.mesh.instanceMatrix.array;
+    for (let i = 0; i < matArr.length; i++) {
+      assert.ok(Number.isFinite(matArr[i]), `non-finite matrix entry at ${i}`);
+    }
+    flock.dispose();
+    console.log(
+      `✓ seagull.ts verified (${flock.triangleCount} tris, bodyDot=${(bodyDotSum / bodyDotCnt).toFixed(3)}, headDot=${(headDotSum / headDotCnt).toFixed(3)})`
+    );
+
+    // 5. QualityController checks
+    const qc = new qualityMod.QualityController({ isLowSpec: false, deviceDpr: 2.0 });
+    assert.equal(qc.settings.tier, 3, 'desktop should start at tier 3');
+    let downgraded = false;
+    for (let i = 0; i < 80; i++) {
+      if (qc.recordFrame(0.025, true)) downgraded = true;
+    }
+    assert.ok(downgraded, 'should downgrade after >1.5s of 25ms frames');
+    assert.equal(qc.settings.tier, 2, 'should step down exactly 1 tier');
+    const pendingDown = qc.consumePendingDpr();
+    assert.ok(pendingDown !== null && pendingDown <= 1.25, `expected deferred DPR <= 1.25, got ${pendingDown}`);
+    assert.equal(qc.consumePendingDpr(), null, 'pending DPR should clear after consume');
+
+    let upgraded = false;
+    for (let i = 0; i < 900; i++) {
+      if (qc.recordFrame(0.010, true)) upgraded = true;
+    }
+    assert.ok(upgraded, 'should upgrade after >8s of 10ms frames');
+    assert.equal(qc.settings.tier, 3, 'should recover back to tier 3');
+    console.log('✓ qualityController.ts verified');
+
+    console.log('ALL REALISM CHECKS PASSED');
+  } finally {
+    await server.close();
+  }
+}
+
+main().catch((err) => {
+  console.error(err);
+  process.exit(1);
+});

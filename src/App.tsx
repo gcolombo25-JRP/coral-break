@@ -78,6 +78,8 @@ const INITIAL_HUD: GameHudState = {
   setName: WAVE_SETS[0].name,
   inBarrel: false,
   barrelProgress: 0,
+  barrelSubPhase: 'none',
+  barrelHoldSeconds: 0,
   barrelCount: 0,
   bestAirCombo: 0,
   shellsCollected: 0,
@@ -102,11 +104,13 @@ const INITIAL_HUD: GameHudState = {
 };
 
 const SECTION_LABELS: Record<GameHudState['waveSection'], string> = {
+  forming: '스웰 생성',
   shoulder: '오픈 숄더',
   jacking: '피크 잭업!',
   peeling: '피킹 포켓',
   barrel: '할로우 배럴',
   closeout: '클로즈아웃! 펌핑',
+  dissipating: '파도 소멸',
 };
 
 const CAMERA_LABELS: Record<GameHudState['cameraMode'], string> = {
@@ -548,9 +552,23 @@ export function App() {
             )}
 
             {hud.inBarrel && (
-              <div className="barrel-indicator" id="barrel-indicator">
+              <div
+                className={`barrel-indicator ${hud.barrelSubPhase !== 'none' ? hud.barrelSubPhase : ''}`}
+                id="barrel-indicator"
+              >
                 <Waves size={16} />
-                <span className="barrel-title">IN THE BARREL</span>
+                <span className="barrel-title">
+                  {hud.barrelSubPhase === 'pinching'
+                    ? 'TUBE PINCHING!'
+                    : hud.barrelSubPhase === 'reopening'
+                    ? 'DOUBLE-UP!'
+                    : hud.barrelSubPhase === 'collapsing'
+                    ? 'EXIT THE TUBE!'
+                    : 'IN THE BARREL'}
+                </span>
+                {hud.barrelHoldSeconds >= 0.4 && (
+                  <span className="barrel-hold-time">{hud.barrelHoldSeconds.toFixed(1)}s</span>
+                )}
                 <div className="barrel-bar">
                   <div
                     className="barrel-bar-fill"

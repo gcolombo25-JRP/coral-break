@@ -210,7 +210,8 @@ export class SurfAudioEngine {
     surgeFactor = 0,
     lipBreak = 0,
     waveFade = 0,
-    catchPressure = 0
+    catchPressure = 0,
+    barrelPinch = 0
   ): void {
     if (!this.ctx || !this.surfFilter || !this.surfGain) return;
     const now = this.ctx.currentTime;
@@ -219,18 +220,19 @@ export class SurfAudioEngine {
     const l = clamp01(lipBreak);
     const fade = clamp01(waveFade);
     const pressure = clamp01(catchPressure);
+    const pinch = clamp01(barrelPinch);
     const energyMul = 1 - fade * 0.62;
 
     // Barrel creates an unmistakable enclosed cathedral resonance!
     const targetFreq = paused
       ? 200
       : inBarrel
-      ? 290 + s * 80 + e * 65 + pressure * 110
+      ? 290 + s * 80 + e * 65 + pressure * 110 - pinch * 45
       : (450 + speedRatio * 460 + s * 150 + l * 180 + pressure * 240) * (1 - fade * 0.35);
-    const targetQ = paused ? 0.6 : inBarrel ? 2.4 : 0.75 + pressure * 0.65;
+    const targetQ = paused ? 0.6 : inBarrel ? 2.4 + pinch * 1.15 : 0.75 + pressure * 0.65;
     const targetGain = paused
       ? 0.06
-      : (inBarrel ? 0.42 + e * 0.12 : 0.19 + speedRatio * 0.11 + e * 0.09 + pressure * 0.16) *
+      : (inBarrel ? 0.42 + e * 0.12 + pinch * 0.06 : 0.19 + speedRatio * 0.11 + e * 0.09 + pressure * 0.16) *
         energyMul;
     this.surfFilter.frequency.setTargetAtTime(targetFreq, now, 0.14);
     this.surfFilter.Q.setTargetAtTime(targetQ, now, 0.16);
@@ -247,10 +249,12 @@ export class SurfAudioEngine {
     if (this.rumbleFilter && this.rumbleGain) {
       const rumbleFreq = paused
         ? 60
-        : (72 + e * 68 + s * 42 + pressure * 60 + (inBarrel ? 26 : 0)) * (1 - fade * 0.25);
+        : (72 + e * 68 + s * 42 + pressure * 60 + (inBarrel ? 26 : 0) + pinch * 18) *
+          (1 - fade * 0.25);
       const rumbleVol = paused
         ? 0.025
-        : (0.1 + e * 0.2 + s * 0.11 + pressure * 0.22 + (inBarrel ? 0.15 : 0)) * energyMul;
+        : (0.1 + e * 0.2 + s * 0.11 + pressure * 0.22 + (inBarrel ? 0.15 + pinch * 0.08 : 0)) *
+          energyMul;
       this.rumbleFilter.frequency.setTargetAtTime(rumbleFreq, now, 0.16);
       this.rumbleGain.gain.setTargetAtTime(rumbleVol, now, 0.16);
     }
@@ -259,7 +263,7 @@ export class SurfAudioEngine {
       const lipFreq = paused ? 680 : 920 + l * 1250 + speedRatio * 460 + pressure * 520;
       const lipVol = paused
         ? 0.008
-        : (0.028 + l * 0.16 + pressure * 0.14 + (inBarrel ? 0.08 : 0)) * energyMul;
+        : (0.028 + l * 0.16 + pressure * 0.14 + (inBarrel ? 0.08 + pinch * 0.05 : 0)) * energyMul;
       this.lipFilter.frequency.setTargetAtTime(lipFreq, now, 0.12);
       this.lipGain.gain.setTargetAtTime(lipVol, now, 0.12);
     }
@@ -319,6 +323,18 @@ export class SurfAudioEngine {
     if (!this.ctx || !this.limiter || this.muted) return;
     // Soft descending water sigh when a smaller wave flattens beneath a stalled surfer
     this.noiseSweep(0.65, 920, 210, 0.11, 'lowpass', 0.0, 0);
+  }
+
+  public playBarrelSpit(intensity = 0.85): void {
+    if (!this.ctx || !this.limiter || this.muted) return;
+    const c = Math.max(0.25, Math.min(1.0, intensity));
+    const now = this.ctx.currentTime;
+    // Short pressurized hydraulic air-thump
+    this.pitchDrop(110, 42, 0.24, 'sine', 0.16 * c, now);
+    // Expanding bandpass whoosh blowing out the tube mouth
+    this.noiseSweep(0.42, 480, 2300, 0.22 * c, 'bandpass', 0.1, 0);
+    // Bright trailing mist spray hiss
+    this.noiseSweep(0.55, 3600, 1400, 0.12 * c, 'highpass', 0.15, 0.05);
   }
 
   public playShell(combo: number): void {

@@ -49,6 +49,8 @@ export interface GameHudState {
   setName: string;
   inBarrel: boolean;
   barrelProgress: number; // 0..1 when riding through a barrel
+  barrelSubPhase: 'none' | 'forming' | 'open' | 'pinching' | 'reopening' | 'collapsing';
+  barrelHoldSeconds: number;
   barrelCount: number;
   bestAirCombo: number;
   shellsCollected: number;
@@ -63,7 +65,14 @@ export interface GameHudState {
   isNewBest: boolean;
   swellPhase: 'calm' | 'incoming' | 'active' | 'receding';
   swellBoost: number; // 0..1 active big swell intensity
-  waveSection: 'shoulder' | 'jacking' | 'peeling' | 'barrel' | 'closeout';
+  waveSection:
+    | 'forming'
+    | 'shoulder'
+    | 'jacking'
+    | 'peeling'
+    | 'barrel'
+    | 'closeout'
+    | 'dissipating';
   inWhitewater: boolean;
   waveCatchPressure: number; // 0..1 big wave overtaking a slow/stalled surfer
   waveFadeAmount: number;    // 0..1 gentle wave subsiding beneath a slow surfer

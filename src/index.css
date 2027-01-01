@@ -278,8 +278,16 @@ button {
   color: #e85d3f;
 }
 
+.section-chip.forming {
+  color: #0284c7;
+}
+
 .section-chip.shoulder {
   color: #2d6270;
+}
+
+.section-chip.dissipating {
+  color: #64748b;
 }
 
 .whitewater-pill {
@@ -389,6 +397,34 @@ button {
   box-shadow: 0 10px 26px rgba(4, 104, 125, 0.34);
   border: 1px solid rgba(255, 255, 255, 0.55);
   animation: popIn 0.22s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.barrel-indicator.pinching {
+  background: linear-gradient(135deg, rgba(217, 119, 6, 0.92), rgba(180, 83, 9, 0.94));
+  border-color: rgba(255, 237, 160, 0.85);
+  box-shadow: 0 10px 26px rgba(180, 83, 9, 0.38);
+  animation: popIn 0.22s cubic-bezier(0.22, 1, 0.36, 1), swellPulse 0.65s ease-in-out infinite;
+}
+
+.barrel-indicator.reopening {
+  background: linear-gradient(135deg, rgba(16, 185, 129, 0.92), rgba(6, 148, 162, 0.94));
+  border-color: rgba(254, 240, 138, 0.9);
+  box-shadow: 0 0 28px rgba(52, 211, 153, 0.55);
+}
+
+.barrel-indicator.collapsing {
+  background: linear-gradient(135deg, rgba(225, 93, 63, 0.92), rgba(153, 27, 27, 0.92));
+  border-color: rgba(254, 215, 170, 0.8);
+}
+
+.barrel-hold-time {
+  font-size: 12px;
+  font-weight: 800;
+  font-variant-numeric: tabular-nums;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.22);
+  color: #fffbe6;
 }
 
 .barrel-title {

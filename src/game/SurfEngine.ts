@@ -56,6 +56,17 @@ import {
   type ControllerInput,
 } from '../input/IControllerInputProvider';
 import { createRacerPool, type RacerPool } from './racerPool';
+import {
+  BarrelController,
+  pickNextWaveSection,
+  type BarrelStepOutput,
+  type BarrelSubPhase,
+} from './barrelController';
+import {
+  QualityController,
+  type QualityStats,
+  type QualityTier,
+} from './qualityController';
 
 type HudListener = (state: GameHudState) => void;
 
@@ -173,6 +184,16 @@ export class SurfEngine {
   private sectionEnergy = 1.08;
   private collapseStrength = 0.72;
   private lipWrapScale = 0.72;
+  private waveLifeAmp = 1.0;
+  private waveLifeFoam = 1.0;
+  private barrelPhase = 0;
+  private barrelPinch = 0;
+  private barrelSpit = 0;
+  private barrelCeilingRib = 0.7;
+  private barrelHoldSeconds = 0;
+  private barrelSubPhase: BarrelSubPhase = 'none';
+  private titleSpitCooldown = 3.5;
+  private readonly barrelCtrl = new BarrelController();
   private inWhitewater = false;
   private whitewaterAmount = 0;
   // Slow/stall wave dynamics: big waves overtake & crash; gentle waves subside & flatten
@@ -220,6 +241,33 @@ export class SurfEngine {
     sectionEnergy: 1.08,
     collapseStrength: 0.72,
     lipWrapScale: 0.72,
+    lifeAmp: 1.0,
+    lifeFoam: 1.0,
+    barrelPhase: 0,
+    barrelPinch: 0,
+    barrelSpit: 0,
+    barrelCeilingRib: 0.7,
+  };
+  private _barrelOut: BarrelStepOutput = {
+    subPhase: 'none',
+    archetype: 'classic_tube',
+    lengthClass: 'long',
+    active: false,
+    completed: false,
+    nextSectionHint: 'peeling',
+    targetPeelZ: 7.5,
+    targetPeelWidth: 12.2,
+    targetEnergy: 1.08,
+    targetCollapse: 0.72,
+    targetLipWrap: 0.72,
+    peelLerp: 1.25,
+    barrelPhase: 0,
+    barrelPinch: 0,
+    barrelSpit: 0,
+    barrelCeilingRib: 0.7,
+    holdSeconds: 0,
+    spitTriggered: false,
+    reopenTriggered: false,
   };
   private _breakProfile: WaveBreakProfile = { jack: 0, pitch: 0, collapse: 0, barrel: 0, lipWrap: 0 };
   private _camRow: WaveRowCache = {
@@ -228,6 +276,7 @@ export class SurfEngine {
     time: 0,
     swellBoost: 0,
     surge: 0,
+    env: 1,
     jack: 0,
     pitch: 0,
     collapse: 0,
@@ -283,15 +332,19 @@ export class SurfEngine {
     insideBarrel: false,
   };
 
-  // Performance controls (adaptive DPR & pause idle render skip)
+  // Performance controls (zero-hitch adaptive quality, deferred DPR & pause idle render skip)
+  private readonly quality: QualityController;
+  private readonly _qualityStats: QualityStats = { fpsEma: 60, fps1Low: 60, frameMs: 16.6, tier: 3 };
   private currentDpr = 1;
-  private dprDowngraded = false;
-  private slowFrameTime = 0;
   private pauseNeedsRender = false;
+  private debugEnabled = false;
+  private debugEl: HTMLDivElement | null = null;
+  private debugTimer = 0;
 
   constructor(container: HTMLElement, onHudUpdate: HudListener) {
     this.container = container;
     this.onHudUpdate = onHudUpdate;
+    this.quality = new QualityController();
 
     // Load best score safely
     try {
@@ -303,7 +356,7 @@ export class SurfEngine {
 
     // Renderer tuned for bright coastal colors with balanced initial DPR cap
     this.renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
-    this.currentDpr = Math.min(window.devicePixelRatio || 1, 1.5);
+    this.currentDpr = this.quality.settings.targetDpr;
     this.renderer.setPixelRatio(this.currentDpr);
     this.renderer.setSize(container.clientWidth || window.innerWidth, container.clientHeight || window.innerHeight);
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
@@ -385,7 +438,10 @@ export class SurfEngine {
     this.environment = createEnvironment();
     this.scene.add(this.environment.group);
 
-    this.waveVisuals = createWaveVisuals();
+    this.waveVisuals = createWaveVisuals({
+      allowLipDiscard: this.quality.settings.allowLipDiscard,
+    });
+    this.renderer.initTexture(this.waveVisuals.noiseTexture);
     this.scene.add(this.waveVisuals.group);
 
     this.wakeTrail = createWakeTrail();
@@ -402,6 +458,16 @@ export class SurfEngine {
     this.objectFactory = createObjectFactory();
     this.audio = new SurfAudioEngine();
 
+    this.applyQualityKnobs();
+    this.warmupShaders();
+
+    if (typeof window !== 'undefined') {
+      const sp = new URLSearchParams(window.location.search);
+      if (sp.get('debug') === '1') {
+        this.setupDebugOverlay();
+      }
+    }
+
     // Events
     window.addEventListener('resize', this.handleResize);
     window.addEventListener('keydown', this.handleKeyDown);
@@ -412,6 +478,139 @@ export class SurfEngine {
     this.lastTimestamp = performance.now();
     this.emitHud();
     this.loop(this.lastTimestamp);
+  }
+
+  private applyQualityKnobs(): void {
+    const q = this.quality.settings;
+    this.waveVisuals.setQuality({
+      foamPrimaryCount: q.foamPrimaryCount,
+      foamChaseCount: q.foamChaseCount,
+      detailScale: q.detailScale,
+      effectsEnabled: q.effectsEnabled,
+    });
+  }
+
+  private applyPendingDpr(): void {
+    const nextDpr = this.quality.consumePendingDpr();
+    if (nextDpr === null || Math.abs(nextDpr - this.currentDpr) < 0.02) return;
+    this.currentDpr = nextDpr;
+    this.renderer.setPixelRatio(this.currentDpr);
+    const w = this.container.clientWidth || window.innerWidth;
+    const h = Math.max(1, this.container.clientHeight || window.innerHeight);
+    this.renderer.setSize(w, h);
+  }
+
+  /**
+   * Pre-compiles shaders for ALL scene objects including normally-hidden dolphins, splash rings,
+   * god rays, exit flare, and spawn entity prototypes so first appearances never hitch mid-play.
+   */
+  private warmupShaders(): void {
+    const hiddenObjects: THREE.Object3D[] = [];
+    const tempPrototypes: SpawnEntity[] = [];
+    const kinds: SpawnEntityKind[] = ['shell', 'ring', 'buoy', 'rock', 'fin'];
+    try {
+      this.scene.traverse((obj) => {
+        if (!obj.visible) {
+          hiddenObjects.push(obj);
+          obj.visible = true;
+        }
+      });
+      for (let i = 0; i < kinds.length; i++) {
+        const ent = this.objectFactory.create(kinds[i], -100 - i, 0.4, -40, 0);
+        ent.mesh.position.set(0, 2, -40);
+        this.scene.add(ent.mesh);
+        tempPrototypes.push(ent);
+      }
+      if (typeof this.renderer.compileAsync === 'function') {
+        void this.renderer.compileAsync(this.scene, this.camera).catch(() => {
+          // Ignore async compile interruption if disposed immediately
+        });
+      } else {
+        this.renderer.compile(this.scene, this.camera);
+      }
+    } finally {
+      for (let i = 0; i < tempPrototypes.length; i++) {
+        this.scene.remove(tempPrototypes[i].mesh);
+      }
+      for (let i = 0; i < hiddenObjects.length; i++) {
+        hiddenObjects[i].visible = false;
+      }
+    }
+  }
+
+  private setupDebugOverlay(): void {
+    this.debugEnabled = true;
+    const el = document.createElement('div');
+    el.id = 'coral-debug-overlay';
+    el.style.cssText =
+      'position:fixed;left:16px;top:92px;z-index:9999;pointer-events:none;font:11px/1.35 ui-monospace,monospace;background:rgba(4,24,34,0.78);color:#b7f9ff;padding:6px 8px;border-radius:6px;border:1px solid rgba(114,242,235,0.35);white-space:pre;';
+    document.body.appendChild(el);
+    this.debugEl = el;
+
+    const api = {
+      getMetrics: () => {
+        this.quality.getStats(this._qualityStats);
+        const mem = (performance as unknown as { memory?: { usedJSHeapSize: number } }).memory;
+        return {
+          fpsEma: Number(this._qualityStats.fpsEma.toFixed(1)),
+          fps1Low: Number(this._qualityStats.fps1Low.toFixed(1)),
+          frameMs: Number(this._qualityStats.frameMs.toFixed(2)),
+          tier: this._qualityStats.tier,
+          dpr: this.currentDpr,
+          calls: this.renderer.info.render.calls,
+          triangles: this.renderer.info.render.triangles,
+          geometries: this.renderer.info.memory.geometries,
+          textures: this.renderer.info.memory.textures,
+          heapMb: mem ? Number((mem.usedJSHeapSize / 1048576).toFixed(1)) : null,
+          phase: this.phase,
+          waveSection: this.waveSection,
+          lifeAmp: Number(this.waveLifeAmp.toFixed(2)),
+          lifeFoam: Number(this.waveLifeFoam.toFixed(2)),
+          barrelSubPhase: this.barrelSubPhase,
+          barrelPinch: Number(this.barrelPinch.toFixed(2)),
+          barrelHoldSeconds: Number(this.barrelHoldSeconds.toFixed(2)),
+          maxBirds: this.quality.settings.maxBirds,
+          foamPrimary: this.quality.settings.foamPrimaryCount,
+          foamChase: this.quality.settings.foamChaseCount,
+        };
+      },
+      forceSection: (kind: WaveSectionKind) => {
+        this.waveSection = kind;
+        this.sectionTimer = 8.0;
+        if (kind === 'barrel') {
+          this.waveLifeAmp = 1.0;
+          this.waveLifeFoam = 1.0;
+          this.barrelCtrl.start(this.waveSet, this.swellBoost, 5.0);
+        } else if (kind === 'dissipating') {
+          this.barrelCtrl.reset();
+          this.barrelSubPhase = 'none';
+          this.waveLifeAmp = 0.25;
+          this.waveLifeFoam = 0.22;
+        } else if (kind === 'forming') {
+          this.barrelCtrl.reset();
+          this.barrelSubPhase = 'none';
+          this.waveLifeAmp = 0.22;
+          this.waveLifeFoam = 0.15;
+        } else {
+          this.barrelCtrl.reset();
+          this.barrelSubPhase = 'none';
+          this.waveLifeAmp = 1.0;
+          this.waveLifeFoam = 1.0;
+        }
+        this.emitHud();
+      },
+      forceTier: (tier: QualityTier) => {
+        this.quality.forceTier(tier);
+        this.applyQualityKnobs();
+        this.applyPendingDpr();
+      },
+      triggerSpit: () => {
+        this.barrelSpit = 1.0;
+        this.emitBarrelSpit(this.getWaveParams());
+        this.audio.playBarrelSpit(0.9);
+      },
+    };
+    (window as unknown as { __coralDebug?: typeof api }).__coralDebug = api;
   }
 
   private getWaveParams(): WaveEvalParams {
@@ -436,6 +635,16 @@ export class SurfEngine {
       1.0
     );
     this._waveParams.lipWrapScale = this.lipWrapScale * (1 - this.waveFadeAmount * 0.55);
+    this._waveParams.lifeAmp = THREE.MathUtils.clamp(
+      this.waveLifeAmp * (1 - this.waveFadeAmount * 0.42),
+      0.06,
+      1.0
+    );
+    this._waveParams.lifeFoam = THREE.MathUtils.clamp(this.waveLifeFoam, 0, 1);
+    this._waveParams.barrelPhase = THREE.MathUtils.clamp(this.barrelPhase, 0, 1);
+    this._waveParams.barrelPinch = THREE.MathUtils.clamp(this.barrelPinch, 0, 1);
+    this._waveParams.barrelSpit = THREE.MathUtils.clamp(this.barrelSpit, 0, 1);
+    this._waveParams.barrelCeilingRib = THREE.MathUtils.clamp(this.barrelCeilingRib, 0, 1);
     return this._waveParams;
   }
 
@@ -500,12 +709,21 @@ export class SurfEngine {
     this.swellTimer = BIG_SWELL_FIRST_DELAY;
     this.swellBoost = 0;
     this.waveSection = 'peeling';
-    this.sectionTimer = 5.5;
+    this.sectionTimer = 3.5;
     this.peelZ = 7.5;
     this.peelWidth = 12.2;
     this.sectionEnergy = 1.08;
     this.collapseStrength = 0.72;
     this.lipWrapScale = 0.66;
+    this.waveLifeAmp = 1.0;
+    this.waveLifeFoam = 1.0;
+    this.barrelPhase = 0;
+    this.barrelPinch = 0;
+    this.barrelSpit = 0;
+    this.barrelCeilingRib = 0.7;
+    this.barrelHoldSeconds = 0;
+    this.barrelSubPhase = 'none';
+    this.barrelCtrl.reset();
     this.inWhitewater = false;
     this.whitewaterAmount = 0;
     this.waveCatchPressure = 0;
@@ -531,6 +749,7 @@ export class SurfEngine {
     this.lastSteerSide = 0;
     this.prevHasSteerButton = false;
     this.wakeTrail.reset();
+    this.applyPendingDpr();
     this.emitHud();
   }
 
@@ -584,6 +803,15 @@ export class SurfEngine {
     this.sectionEnergy = 1.0;
     this.collapseStrength = 0.65;
     this.lipWrapScale = 0.66;
+    this.waveLifeAmp = 1.0;
+    this.waveLifeFoam = 1.0;
+    this.barrelPhase = 0;
+    this.barrelPinch = 0;
+    this.barrelSpit = 0;
+    this.barrelCeilingRib = 0.7;
+    this.barrelHoldSeconds = 0;
+    this.barrelSubPhase = 'none';
+    this.barrelCtrl.reset();
     this.inWhitewater = false;
     this.whitewaterAmount = 0;
     this.waveCatchPressure = 0;
@@ -598,6 +826,7 @@ export class SurfEngine {
     }
 
     this.racerPool.reset(1);
+    this.applyPendingDpr();
     this.emitHud();
   }
 
@@ -610,6 +839,7 @@ export class SurfEngine {
       this.phase = 'paused';
       this.keys.clear();
       this.pauseNeedsRender = true;
+      this.applyPendingDpr();
       this.audio.updateAmbiance(false, 0, true, 0, 0, 0);
       this.emitHud();
     } else if (this.phase === 'paused') {
@@ -637,6 +867,16 @@ export class SurfEngine {
     this.sectionEnergy = 1.05;
     this.collapseStrength = 0.8;
     this.lipWrapScale = 0.72;
+    this.waveLifeAmp = 1.0;
+    this.waveLifeFoam = 1.0;
+    this.barrelPhase = 0;
+    this.barrelPinch = 0;
+    this.barrelSpit = 0;
+    this.barrelCeilingRib = 0.7;
+    this.barrelHoldSeconds = 0;
+    this.barrelSubPhase = 'none';
+    this.titleSpitCooldown = 3.5;
+    this.barrelCtrl.reset();
     this.inWhitewater = false;
     this.whitewaterAmount = 0;
     this.waveCatchPressure = 0;
@@ -647,6 +887,7 @@ export class SurfEngine {
     this.fovKick = 0;
     this.trickToast = null;
     this.racerPool.reset(this.totalRacers);
+    this.applyPendingDpr();
     this.emitHud();
   }
 
@@ -757,6 +998,30 @@ export class SurfEngine {
     if (code === 'KeyM') {
       if (!e.repeat) this.toggleMute();
       return;
+    }
+
+    if (this.debugEnabled && !e.repeat) {
+      const dbg = (window as unknown as {
+        __coralDebug?: {
+          forceSection: (kind: WaveSectionKind) => void;
+          triggerSpit: () => void;
+        };
+      }).__coralDebug;
+      if (dbg) {
+        if (code === 'Digit7') {
+          dbg.forceSection('forming');
+          return;
+        }
+        if (code === 'Digit8') {
+          dbg.forceSection('barrel');
+          dbg.triggerSpit();
+          return;
+        }
+        if (code === 'Digit9') {
+          dbg.forceSection('dissipating');
+          return;
+        }
+      }
     }
 
     if (this.phase === 'title' && (code === 'Space' || code === 'Enter')) {
@@ -1185,26 +1450,31 @@ export class SurfEngine {
       return;
     }
 
-    // Adaptive DPR downscale under sustained slow frame rate (< ~31 fps)
-    if (!this.dprDowngraded && this.currentDpr > 1.05 && this.phase === 'playing') {
-      if (rawDt > 0.032 && rawDt < 0.25) {
-        this.slowFrameTime += rawDt;
-        if (this.slowFrameTime >= 1.5) {
-          this.dprDowngraded = true;
-          this.currentDpr = 1.0;
-          this.renderer.setPixelRatio(1.0);
-          const w = this.container.clientWidth || window.innerWidth;
-          const h = Math.max(1, this.container.clientHeight || window.innerHeight);
-          this.renderer.setSize(w, h);
-        }
-      } else {
-        this.slowFrameTime = Math.max(0, this.slowFrameTime - rawDt * 0.5);
+    // Zero-hitch adaptive quality controller (mid-play changes uniforms/counts only; DPR is deferred)
+    if (this.quality.recordFrame(rawDt, this.phase === 'playing')) {
+      this.applyQualityKnobs();
+      if (this.phase === 'title') {
+        this.applyPendingDpr();
       }
     }
 
     this.elapsedTime += dt;
     this.updateSimulation(dt);
     this.renderer.render(this.scene, this.camera);
+
+    if (this.debugEnabled && this.debugEl) {
+      this.debugTimer += dt;
+      if (this.debugTimer >= 0.2) {
+        this.debugTimer = 0;
+        this.quality.getStats(this._qualityStats);
+        const mem = (performance as unknown as { memory?: { usedJSHeapSize: number } }).memory;
+        const heapTxt = mem ? `${(mem.usedJSHeapSize / 1048576).toFixed(1)}MB` : 'n/a';
+        this.debugEl.textContent =
+          `FPS ${this._qualityStats.fpsEma.toFixed(0)} (1%low ${this._qualityStats.fps1Low.toFixed(0)}) ${this._qualityStats.frameMs.toFixed(1)}ms | T${this._qualityStats.tier} DPR ${this.currentDpr.toFixed(2)}\n` +
+          `calls ${this.renderer.info.render.calls} tris ${this.renderer.info.render.triangles} heap ${heapTxt}\n` +
+          `sec ${this.waveSection} amp ${this.waveLifeAmp.toFixed(2)} foam ${this.waveLifeFoam.toFixed(2)} | brl ${this.barrelSubPhase} pinch ${this.barrelPinch.toFixed(2)} ${this.barrelHoldSeconds.toFixed(1)}s`;
+      }
+    }
 
     // Emit HUD snapshots at ~20Hz to keep React ultra smooth
     this.hudEmitTimer += dt;
@@ -1230,6 +1500,7 @@ export class SurfEngine {
             const gained = this.addScore(250);
             this.showToast(`SET ${this.waveSet} · ${this.setName}`, gained);
             this.audio.playSetUp();
+            this.applyPendingDpr();
           }
           break;
         }
@@ -1278,105 +1549,281 @@ export class SurfEngine {
       this.sectionEnergy = THREE.MathUtils.lerp(this.sectionEnergy, 1.0, Math.min(1, dt * 1.2));
       this.collapseStrength = THREE.MathUtils.lerp(this.collapseStrength, 0.62, Math.min(1, dt * 1.2));
       this.lipWrapScale = THREE.MathUtils.lerp(this.lipWrapScale, 0.66, Math.min(1, dt * 1.2));
+      this.waveLifeAmp = THREE.MathUtils.damp(this.waveLifeAmp, 1.0, 2.5, dt);
+      this.waveLifeFoam = THREE.MathUtils.damp(this.waveLifeFoam, 1.0, 2.5, dt);
+      this.barrelPhase = THREE.MathUtils.damp(this.barrelPhase, 0.25, 2.0, dt);
+      this.barrelPinch = THREE.MathUtils.damp(this.barrelPinch, 0.0, 2.5, dt);
+      this.barrelSpit = Math.max(0, this.barrelSpit - dt * 1.6);
+      this.barrelSubPhase = 'none';
+      this.barrelHoldSeconds = 0;
       this.waveSection = 'peeling';
       this.waveCatchPressure = 0;
       this.waveFadeAmount = 0;
       this.inWhitewater = false;
       this.whitewaterAmount = 0;
     } else if (isTitle) {
-      // Gentle living breathing swell on the title screen postcard
+      // Sweeping 22s showcase cycle: swell birth -> jacking -> hollow barrel (+spit) -> closeout -> lacy dissipation
       this.swellBoost = 0.08 + Math.sin(this.elapsedTime * 0.22) * 0.08;
-      // Live peeling cycle so the title wave visibly forms open-left -> full barrel -> collapse!
-      const titleSweep = Math.sin(this.elapsedTime * 0.42);
-      this.peelZ = titleSweep * 18.0;
-      this.peelWidth = 12.5;
-      this.sectionEnergy = 1.05 + Math.cos(this.elapsedTime * 0.35) * 0.16;
-      this.collapseStrength = 0.78;
-      this.lipWrapScale = THREE.MathUtils.clamp(
-        0.42 + 0.62 * THREE.MathUtils.smoothstep(titleSweep, -0.5, 0.7),
-        0.25,
-        1.05
-      );
-      this.waveSection = titleSweep < -0.35 ? 'jacking' : titleSweep > 0.45 ? 'barrel' : 'peeling';
+      const c = this.elapsedTime % 22.0;
+      this.barrelSpit = Math.max(0, this.barrelSpit - dt * 1.4);
+
+      if (c < 4.5) {
+        const t = c / 4.5;
+        this.waveSection = 'forming';
+        this.waveLifeAmp = THREE.MathUtils.damp(this.waveLifeAmp, THREE.MathUtils.lerp(0.14, 1.0, THREE.MathUtils.smoothstep(t, 0, 1)), 3.2, dt);
+        this.waveLifeFoam = THREE.MathUtils.damp(this.waveLifeFoam, THREE.MathUtils.lerp(0.12, 0.65, t), 2.8, dt);
+        this.peelZ = THREE.MathUtils.lerp(this.peelZ, 18.0, Math.min(1, dt * 1.5));
+        this.peelWidth = 13.4;
+        this.sectionEnergy = THREE.MathUtils.lerp(0.85, 1.12, t);
+        this.collapseStrength = 0.25;
+        this.lipWrapScale = THREE.MathUtils.lerp(0.2, 0.48, t);
+        this.barrelPhase = THREE.MathUtils.damp(this.barrelPhase, 0.08, 2.5, dt);
+        this.barrelPinch = THREE.MathUtils.damp(this.barrelPinch, 0.0, 2.5, dt);
+        this.barrelSubPhase = 'none';
+      } else if (c < 8.0) {
+        const t = (c - 4.5) / 3.5;
+        this.waveSection = 'jacking';
+        this.waveLifeAmp = THREE.MathUtils.damp(this.waveLifeAmp, 1.0, 3.0, dt);
+        this.waveLifeFoam = THREE.MathUtils.damp(this.waveLifeFoam, THREE.MathUtils.lerp(0.65, 0.92, t), 2.8, dt);
+        this.peelZ = THREE.MathUtils.lerp(this.peelZ, THREE.MathUtils.lerp(16.0, 6.0, t), Math.min(1, dt * 1.8));
+        this.peelWidth = 13.2;
+        this.sectionEnergy = 1.22;
+        this.collapseStrength = THREE.MathUtils.lerp(0.32, 0.62, t);
+        this.lipWrapScale = THREE.MathUtils.lerp(0.48, 0.95, t);
+        this.barrelPhase = THREE.MathUtils.damp(this.barrelPhase, THREE.MathUtils.lerp(0.2, 0.72, t), 3.0, dt);
+        this.barrelPinch = THREE.MathUtils.damp(this.barrelPinch, 0.06, 2.5, dt);
+        this.barrelSubPhase = 'forming';
+      } else if (c < 14.0) {
+        const t = (c - 8.0) / 6.0;
+        this.waveSection = 'barrel';
+        this.waveLifeAmp = THREE.MathUtils.damp(this.waveLifeAmp, 1.0, 3.0, dt);
+        this.waveLifeFoam = THREE.MathUtils.damp(this.waveLifeFoam, 1.0, 3.0, dt);
+        this.peelZ = THREE.MathUtils.lerp(this.peelZ, 3.2 + Math.sin(this.elapsedTime * 1.05) * 2.4, Math.min(1, dt * 1.8));
+        this.peelWidth = 12.6 + Math.cos(this.elapsedTime * 0.7) * 1.4;
+        this.sectionEnergy = 1.26;
+        this.collapseStrength = 0.80;
+        this.lipWrapScale = 1.12 + Math.sin(this.elapsedTime * 0.9) * 0.08;
+        this.barrelPhase = THREE.MathUtils.damp(this.barrelPhase, 0.95, 3.0, dt);
+        this.barrelPinch = THREE.MathUtils.damp(this.barrelPinch, 0.14 + Math.pow(Math.max(0, Math.sin(t * Math.PI)), 2) * 0.34, 2.5, dt);
+        this.barrelCeilingRib = 0.88;
+        this.barrelSubPhase = t > 0.72 ? 'pinching' : 'open';
+        this.titleSpitCooldown -= dt;
+        if (this.titleSpitCooldown <= 0) {
+          this.titleSpitCooldown = 3.8;
+          this.barrelSpit = 1.0;
+          this.emitBarrelSpit(this.getWaveParams());
+        }
+      } else if (c < 17.0) {
+        const t = (c - 14.0) / 3.0;
+        this.waveSection = 'closeout';
+        this.waveLifeAmp = THREE.MathUtils.damp(this.waveLifeAmp, THREE.MathUtils.lerp(1.0, 0.72, t), 2.5, dt);
+        this.waveLifeFoam = THREE.MathUtils.damp(this.waveLifeFoam, 0.96, 2.5, dt);
+        this.peelZ = THREE.MathUtils.lerp(this.peelZ, -10.0, Math.min(1, dt * 1.4));
+        this.peelWidth = 10.6;
+        this.sectionEnergy = 1.12;
+        this.collapseStrength = 0.96;
+        this.lipWrapScale = THREE.MathUtils.lerp(1.0, 0.45, t);
+        this.barrelPhase = THREE.MathUtils.damp(this.barrelPhase, THREE.MathUtils.lerp(0.65, 0.1, t), 2.5, dt);
+        this.barrelPinch = THREE.MathUtils.damp(this.barrelPinch, THREE.MathUtils.lerp(0.75, 0.18, t), 2.5, dt);
+        this.barrelSubPhase = 'collapsing';
+      } else {
+        const t = (c - 17.0) / 5.0;
+        this.waveSection = 'dissipating';
+        this.waveLifeAmp = THREE.MathUtils.damp(this.waveLifeAmp, THREE.MathUtils.lerp(0.72, 0.08, t), 2.2, dt);
+        this.waveLifeFoam = THREE.MathUtils.damp(this.waveLifeFoam, THREE.MathUtils.lerp(0.92, 0.06, t), 2.0, dt);
+        this.peelZ = THREE.MathUtils.lerp(this.peelZ, 12.0, Math.min(1, dt * 0.9));
+        this.peelWidth = 13.0;
+        this.sectionEnergy = 0.78;
+        this.collapseStrength = 0.35;
+        this.lipWrapScale = 0.12;
+        this.barrelPhase = THREE.MathUtils.damp(this.barrelPhase, 0.0, 3.0, dt);
+        this.barrelPinch = THREE.MathUtils.damp(this.barrelPinch, 0.0, 3.0, dt);
+        this.barrelSubPhase = 'none';
+      }
     } else {
       this.swellBoost = THREE.MathUtils.lerp(this.swellBoost, 0, Math.min(1, dt * 0.8));
       this.peelZ = THREE.MathUtils.lerp(this.peelZ, 12.0, Math.min(1, dt * 0.5));
       this.collapseStrength = THREE.MathUtils.lerp(this.collapseStrength, 0.5, Math.min(1, dt * 0.6));
       this.lipWrapScale = THREE.MathUtils.lerp(this.lipWrapScale, 0.52, Math.min(1, dt * 0.5));
+      this.waveLifeAmp = THREE.MathUtils.damp(this.waveLifeAmp, 0.7, 1.2, dt);
+      this.waveLifeFoam = THREE.MathUtils.damp(this.waveLifeFoam, 0.55, 1.2, dt);
+      this.barrelPhase = THREE.MathUtils.damp(this.barrelPhase, 0.0, 2.0, dt);
+      this.barrelPinch = THREE.MathUtils.damp(this.barrelPinch, 0.0, 2.0, dt);
+      this.barrelSpit = Math.max(0, this.barrelSpit - dt * 1.6);
+      this.barrelSubPhase = 'none';
     }
 
-    // Live playing wave section state machine (natural barrel formation, open-left peeling & collapse!)
+    // Live playing wave section state machine (birth -> peel -> randomized barrel -> closeout -> lacy dissipation)
     if (isPlaying) {
-      this.sectionTimer -= dt;
-      if (this.sectionTimer <= 0) {
-        const nextPool: WaveSectionKind[] =
-          this.waveSection === 'shoulder'
-            ? ['jacking']
-            : this.waveSection === 'jacking'
-            ? ['barrel', 'peeling', 'barrel']
-            : this.waveSection === 'peeling'
-            ? ['jacking', 'barrel', 'shoulder']
-            : this.waveSection === 'barrel'
-            ? ['shoulder', 'peeling', 'closeout']
-            : ['shoulder', 'peeling'];
-        const next = nextPool[Math.floor(Math.random() * nextPool.length)];
-        this.waveSection = next;
+      const pumpHeldEarly =
+        this.keys.has('ArrowUp') || this.keys.has('KeyW') || this.touchInput.pump;
+      const crouchHeldEarly =
+        this.keys.has('ArrowDown') ||
+        this.keys.has('KeyS') ||
+        this.touchInput.crouch ||
+        this.crouch > 0.45;
+      const activeSetForBarrel = WAVE_SETS[Math.min(this.waveSet - 1, WAVE_SETS.length - 1)];
 
-        if (next === 'shoulder') {
-          this.sectionTimer = 5.0 + Math.random() * 2.2;
-        } else if (next === 'jacking') {
-          this.sectionTimer = 4.2 + Math.random() * 1.8;
-        } else if (next === 'barrel') {
-          this.sectionTimer = 5.2 + Math.random() * 2.4;
-        } else if (next === 'closeout') {
-          this.sectionTimer = 4.5 + Math.random() * 1.4;
-          this.audio.playLipCrash(0.9);
-          this.cameraShake = Math.max(this.cameraShake, 0.18);
-        } else {
-          this.sectionTimer = 5.8 + Math.random() * 2.6;
-        }
-      }
-
-      // Smoothly morph wave wall geometry parameters toward the active section archetype
       let targetPeelZ = 6.5 + Math.sin(this.elapsedTime * 0.85) * 3.2;
       let targetWidth = 12.2;
       let targetEnergy = 1.08;
       let targetCollapse = 0.72;
       let targetLipWrap = 0.66;
+      let targetLifeAmp = 1.0;
+      let targetLifeFoam = 1.0;
       let peelLerp = 1.25;
 
-      if (this.waveSection === 'shoulder') {
-        targetPeelZ = 21.0 + Math.sin(this.elapsedTime * 0.55) * 3.0;
-        targetWidth = 13.5;
-        targetEnergy = 0.78;
-        targetCollapse = 0.42;
-        targetLipWrap = 0.14;
-        peelLerp = 0.85;
-      } else if (this.waveSection === 'jacking') {
-        // Wall lifts & cups up ahead of the surfer (barrel start, open left side!)
-        targetPeelZ = 16.5 + Math.sin(this.elapsedTime * 0.8) * 2.5;
-        targetWidth = 14.0;
-        targetEnergy = 1.24;
-        targetCollapse = 0.30;
-        targetLipWrap = 0.54;
-        peelLerp = 1.1;
-      } else if (this.waveSection === 'barrel') {
-        // Hollow pitching tube locks right alongside the surfer with spacious arch
-        targetPeelZ = 3.5 + Math.sin(this.elapsedTime * 1.1) * 2.2;
-        targetWidth = 12.4;
-        targetEnergy = 1.26;
-        targetCollapse = 0.88;
-        targetLipWrap = 1.16;
-        peelLerp = 1.45;
-      } else if (this.waveSection === 'closeout') {
-        // Smooth barrel collapse end sweeping forward across the surfer
-        this.peelZ = Math.max(-14.0, this.peelZ - dt * 5.2);
-        targetPeelZ = this.peelZ;
-        targetWidth = 10.2;
-        targetEnergy = 1.18;
-        targetCollapse = 1.0;
-        targetLipWrap = 0.9;
-        peelLerp = 0;
+      if (this.waveSection === 'barrel') {
+        if (!this.barrelCtrl.isActive()) {
+          this.barrelCtrl.start(this.waveSet, this.swellBoost, this.peelZ);
+        }
+        const bOut = this.barrelCtrl.step(
+          {
+            dt,
+            elapsedTime: this.elapsedTime,
+            inBarrel: this.inBarrel,
+            surferSpeed: this.speed,
+            baseSpeed: activeSetForBarrel.baseSpeed,
+            crouching: crouchHeldEarly,
+            waveSet: this.waveSet,
+            swellBoost: this.swellBoost,
+          },
+          this._barrelOut
+        );
+
+        targetPeelZ = bOut.targetPeelZ;
+        targetWidth = bOut.targetPeelWidth;
+        targetEnergy = bOut.targetEnergy;
+        targetCollapse = bOut.targetCollapse;
+        targetLipWrap = bOut.targetLipWrap;
+        peelLerp = bOut.peelLerp;
+        if (peelLerp === 0) {
+          this.peelZ = bOut.targetPeelZ;
+        }
+        this.barrelPhase = bOut.barrelPhase;
+        this.barrelPinch = bOut.barrelPinch;
+        this.barrelSpit = bOut.barrelSpit;
+        this.barrelCeilingRib = bOut.barrelCeilingRib;
+        this.barrelHoldSeconds = bOut.holdSeconds;
+        this.barrelSubPhase = bOut.subPhase;
+
+        if (bOut.spitTriggered) {
+          this.emitBarrelSpit(this.getWaveParams());
+          this.audio.playBarrelSpit(0.75 + this.swellBoost * 0.25);
+          this.cameraShake = Math.max(this.cameraShake, 0.14);
+          this.dropletTimer = Math.max(this.dropletTimer, 0.55);
+        }
+        if (bOut.reopenTriggered && this.inBarrel) {
+          const bonus = this.addScore(150);
+          this.showToast('더블업 배럴!!', bonus);
+          this.fovKick = Math.max(this.fovKick, 2.2);
+        }
+        if (bOut.completed) {
+          this.waveSection = bOut.nextSectionHint;
+          this.barrelSubPhase = 'none';
+          if (this.waveSection === 'closeout') {
+            this.sectionTimer = 2.4 + Math.random() * 0.9;
+            this.audio.playLipCrash(0.9);
+            this.cameraShake = Math.max(this.cameraShake, 0.18);
+          } else if (this.waveSection === 'shoulder') {
+            this.sectionTimer = 2.8 + Math.random() * 1.2;
+          } else {
+            this.sectionTimer = 3.0 + Math.random() * 1.4;
+          }
+        }
+      } else {
+        // Decay residual barrel signals cleanly outside the barrel section
+        this.barrelPhase = THREE.MathUtils.damp(this.barrelPhase, 0.0, 2.2, dt);
+        this.barrelPinch = THREE.MathUtils.damp(this.barrelPinch, 0.0, 2.6, dt);
+        this.barrelSpit = Math.max(0, this.barrelSpit - dt * 1.65);
+        this.barrelCeilingRib = THREE.MathUtils.damp(this.barrelCeilingRib, 0.65, 1.5, dt);
+        this.barrelSubPhase = 'none';
+        if (!this.inBarrel) {
+          this.barrelHoldSeconds = 0;
+        }
+
+        // Pumping rewards: wave reforms slightly sooner
+        const timerDrain =
+          this.waveSection === 'dissipating' && (pumpHeldEarly || this.speed > activeSetForBarrel.baseSpeed + 2.5)
+            ? dt * 1.18
+            : dt;
+        this.sectionTimer -= timerDrain;
+
+        if (this.sectionTimer <= 0) {
+          const next = pickNextWaveSection(this.waveSection);
+          this.waveSection = next;
+
+          if (next === 'forming') {
+            this.sectionTimer = Math.max(1.9, 2.3 + Math.random() * 0.8 - (pumpHeldEarly ? 0.5 : 0));
+          } else if (next === 'shoulder') {
+            this.sectionTimer = 2.8 + Math.random() * 1.2;
+          } else if (next === 'jacking') {
+            this.sectionTimer = 2.4 + Math.random() * 1.1;
+          } else if (next === 'barrel') {
+            this.barrelCtrl.start(this.waveSet, this.swellBoost, this.peelZ);
+            this.barrelSubPhase = this.barrelCtrl.getSubPhase();
+            this.sectionTimer = 24.0; // Managed dynamically by BarrelController
+          } else if (next === 'closeout') {
+            this.sectionTimer = 2.4 + Math.random() * 0.9;
+            this.audio.playLipCrash(0.9);
+            this.cameraShake = Math.max(this.cameraShake, 0.18);
+          } else if (next === 'dissipating') {
+            this.sectionTimer = 2.2 + Math.random() * 0.8;
+          } else {
+            this.sectionTimer = 3.0 + Math.random() * 1.4;
+          }
+        }
+
+        if (this.waveSection === 'forming') {
+          targetPeelZ = 20.0 + Math.sin(this.elapsedTime * 0.5) * 2.5;
+          targetWidth = 13.8;
+          targetEnergy = 0.92;
+          targetCollapse = 0.22;
+          targetLipWrap = 0.25;
+          targetLifeAmp = 1.0;
+          targetLifeFoam = 0.55;
+          peelLerp = 0.9;
+        } else if (this.waveSection === 'shoulder') {
+          targetPeelZ = 21.0 + Math.sin(this.elapsedTime * 0.55) * 3.0;
+          targetWidth = 13.5;
+          targetEnergy = 0.78;
+          targetCollapse = 0.42;
+          targetLipWrap = 0.14;
+          targetLifeAmp = 1.0;
+          targetLifeFoam = 0.92;
+          peelLerp = 0.85;
+        } else if (this.waveSection === 'jacking') {
+          // Wall lifts & cups up ahead of the surfer (barrel start, open left side!)
+          targetPeelZ = 16.5 + Math.sin(this.elapsedTime * 0.8) * 2.5;
+          targetWidth = 14.0;
+          targetEnergy = 1.24;
+          targetCollapse = 0.30;
+          targetLipWrap = 0.54;
+          targetLifeAmp = 1.0;
+          targetLifeFoam = 0.96;
+          peelLerp = 1.1;
+        } else if (this.waveSection === 'closeout') {
+          // Smooth barrel collapse end sweeping forward across the surfer
+          this.peelZ = Math.max(-14.0, this.peelZ - dt * 5.2);
+          targetPeelZ = this.peelZ;
+          targetWidth = 10.2;
+          targetEnergy = 1.18;
+          targetCollapse = 1.0;
+          targetLipWrap = 0.9;
+          targetLifeAmp = 0.92;
+          targetLifeFoam = 1.0;
+          peelLerp = 0;
+        } else if (this.waveSection === 'dissipating') {
+          // Keep 32% inner-reef reform height during play so surfing stays fun while foam lacy-erodes
+          targetPeelZ = 15.0;
+          targetWidth = 13.2;
+          targetEnergy = 0.76;
+          targetCollapse = 0.25;
+          targetLipWrap = 0.05;
+          targetLifeAmp = 0.32;
+          targetLifeFoam = 0.10;
+          peelLerp = 0.85;
+        }
       }
 
       if (peelLerp > 0) {
@@ -1398,6 +1845,8 @@ export class SurfEngine {
         targetLipWrap,
         Math.min(1, dt * 1.15)
       );
+      this.waveLifeAmp = THREE.MathUtils.damp(this.waveLifeAmp, targetLifeAmp, 1.35, dt);
+      this.waveLifeFoam = THREE.MathUtils.damp(this.waveLifeFoam, targetLifeFoam, 1.15, dt);
     }
 
     this.targetTheme = ATMOSPHERE_THEMES[Math.min(this.waveSet - 1, ATMOSPHERE_THEMES.length - 1)];
@@ -1629,11 +2078,13 @@ export class SurfEngine {
         const slowRatio = THREE.MathUtils.clamp((stallPace - this.speed) / 5.5, 0, 1);
         const isSlowOrStalled = !this.airborne && (stall || slowRatio > 0.12);
         const isPowerfulWave =
-          this.waveSection === 'barrel' ||
-          this.waveSection === 'closeout' ||
-          this.waveSection === 'jacking' ||
-          this.swellBoost > 0.24 ||
-          this.sectionEnergy >= 1.04;
+          this.waveSection !== 'forming' &&
+          this.waveSection !== 'dissipating' &&
+          (this.waveSection === 'barrel' ||
+            this.waveSection === 'closeout' ||
+            this.waveSection === 'jacking' ||
+            this.swellBoost > 0.24 ||
+            this.sectionEnergy >= 1.04);
 
         if (isSlowOrStalled && isPowerfulWave) {
           const riseRate = 0.26 + slowRatio * 0.45 + (stall ? 0.22 : 0) + this.swellBoost * 0.12;
@@ -1684,12 +2135,20 @@ export class SurfEngine {
     }
     const waveParams = this.getWaveParams();
 
-    // Update 3D wave geometry, volumetric foam, sky, dolphins & wake trail
+    // Update 3D wave geometry, volumetric foam, sky, seagulls, dolphins & wake trail
     const barrelTarget = this.inBarrel ? 1 : 0;
     this.barrelVisualBlend = THREE.MathUtils.lerp(this.barrelVisualBlend, barrelTarget, Math.min(1, dt * 4.5));
     this.renderer.toneMappingExposure = 1.08 - this.barrelVisualBlend * 0.14;
     this.waveVisuals.update(waveParams, this.currentTheme, this.barrelVisualBlend);
-    this.environment.update(this.elapsedTime, dt, this.speed, this.currentTheme);
+    this.environment.update(
+      this.elapsedTime,
+      dt,
+      this.speed,
+      this.currentTheme,
+      waveParams,
+      this.surfer.root.position,
+      this.quality.settings.maxBirds
+    );
     this.wakeTrail.update({
       u: this.surferU,
       airborne: this.airborne,
@@ -2005,8 +2464,9 @@ export class SurfEngine {
       }
     }
 
+    const rateDiv = 1 / Math.max(0.25, this.quality.settings.particleRateScale);
     this.lipMistTimer += dt;
-    if (this.lipMistTimer >= 0.075) {
+    if (this.lipMistTimer >= 0.075 * rateDiv) {
       this.lipMistTimer = 0;
       const mistZ = -4 - Math.random() * 34;
       const bf = sampleWavePoint(0.95, mistZ, waveParams, this._lipPos);
@@ -2058,7 +2518,7 @@ export class SurfEngine {
 
     // Concentrated downward Spray Curtain focused right at the live pitching peelZ front!
     this.sprayCurtainTimer += dt;
-    if (this.sprayCurtainTimer >= 0.052) {
+    if (this.sprayCurtainTimer >= 0.052 * rateDiv) {
       this.sprayCurtainTimer = 0;
       for (let k = 0; k < 2; k++) {
         const curtainZ = this.peelZ + (Math.random() - 0.5) * 14.0;
@@ -2085,7 +2545,7 @@ export class SurfEngine {
     // Lip-crash scatter: many translucent droplets/bubbles of varied size flung off the pitching lip,
     // plus an impact plume where the lip lands (real-wave reference: flying beads over a fluffy foam mass).
     this.crashScatterTimer += dt;
-    if (this.crashScatterTimer >= 0.05) {
+    if (this.crashScatterTimer >= 0.05 * rateDiv) {
       this.crashScatterTimer = 0;
       const sz = this.peelZ + (Math.random() - 0.4) * 16.0;
       getWaveBreakProfile(sz, waveParams, this._breakProfile);
@@ -2129,7 +2589,7 @@ export class SurfEngine {
 
     // Chasing whitewater boiling mist along collapsed face behind peelZ
     this.chaseSprayTimer += dt;
-    if (this.chaseSprayTimer >= 0.06) {
+    if (this.chaseSprayTimer >= 0.06 * rateDiv) {
       this.chaseSprayTimer = 0;
       const chaseZ = this.peelZ + 2.0 + Math.random() * 12.0;
       const chaseU = 0.16 + Math.random() * 0.45;
@@ -2154,7 +2614,7 @@ export class SurfEngine {
 
     // Heavy spray splashing over the surfer when engulfed by whitewater soup
     this.soupSprayTimer += dt;
-    if (this.inWhitewater && this.soupSprayTimer >= 0.055) {
+    if (this.inWhitewater && this.soupSprayTimer >= 0.055 * rateDiv) {
       this.soupSprayTimer = 0;
       this.dropletTimer = Math.max(this.dropletTimer, 0.35);
       this.particles.burst({
@@ -2383,8 +2843,44 @@ export class SurfEngine {
       surgeHere,
       lipBreak,
       this.waveFadeAmount,
-      this.waveCatchPressure
+      this.waveCatchPressure,
+      this.barrelPinch
     );
+  }
+
+  private emitBarrelSpit(waveParams: WaveEvalParams): void {
+    const spitZ = Math.min(-6, (waveParams.peelZ ?? 4) - 8);
+    sampleWavePoint(0.50, spitZ, waveParams, this._lipPos);
+    this._lipPos.x -= 1.2;
+    this._lipPos.y = Math.max(1.4, this._lipPos.y + 0.6);
+
+    // Pressurized expanding mist blowout cone shooting forward out of the barrel mouth
+    this.particles.burst({
+      pos: this._lipPos,
+      count: 16,
+      speed: 7.4 + this.swellBoost * 2.2,
+      spread: 1.55,
+      upward: 0.28,
+      life: 0.72,
+      size: 1.05 + this.swellBoost * 0.24,
+      color: 0xf6ffff,
+      kind: 'mist',
+      velX: -2.4,
+      velZ: 18.5,
+    });
+    this.particles.burst({
+      pos: this._lipPos,
+      count: 12,
+      speed: 8.6 + this.swellBoost * 2.0,
+      spread: 1.45,
+      upward: 0.22,
+      life: 0.58,
+      size: 0.34,
+      color: 0xdffeff,
+      kind: 'drop',
+      velX: -2.8,
+      velZ: 21.0,
+    });
   }
 
   private handleWipeoutHit(pos: THREE.Vector3, message = '스플래시! 주의하세요'): void {
@@ -2404,6 +2900,7 @@ export class SurfEngine {
     this.dropletTimer = Math.max(this.dropletTimer, 1.1);
     this.cameraShake = 0.92;
     this.audio.playWipeout();
+    this.applyPendingDpr();
 
     this.particles.burst({
       pos,
@@ -2620,6 +3117,8 @@ export class SurfEngine {
       setName: this.setName,
       inBarrel: this.inBarrel,
       barrelProgress: this.barrelProgress,
+      barrelSubPhase: this.barrelSubPhase,
+      barrelHoldSeconds: this.barrelHoldSeconds,
       barrelCount: this.barrelCount,
       bestAirCombo: this.bestAirCombo,
       shellsCollected: this.shellsCollected,
@@ -2650,6 +3149,14 @@ export class SurfEngine {
     window.removeEventListener('keydown', this.handleKeyDown);
     window.removeEventListener('keyup', this.handleKeyUp);
     window.removeEventListener('blur', this.handleWindowBlur);
+
+    if (this.debugEl && this.debugEl.parentNode) {
+      this.debugEl.parentNode.removeChild(this.debugEl);
+      this.debugEl = null;
+    }
+    if (this.debugEnabled && typeof window !== 'undefined') {
+      delete (window as unknown as { __coralDebug?: unknown }).__coralDebug;
+    }
 
     this.clearEntities();
     this.waveVisuals.dispose();
