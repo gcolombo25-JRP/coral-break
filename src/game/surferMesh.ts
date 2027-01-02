@@ -19,6 +19,11 @@ export interface SurferVisuals {
     invulnBlink: boolean;
     snapYaw?: number; // temporary tail-slide cutback yaw kick
     waveU?: number; // parametric wave position (0..1) for trough bank clamping
+    barrelPinch?: number; // 0..1 tube pinching headroom compression
+    pump?: number; // 0..1 pumping drive compression/extension rhythm
+    whitewater?: number; // 0..1 foam turbulence chatter & bracing stance
+    boardPitch?: number; // radians dynamic nose lift / landing compression
+    wallDrag?: number; // 0..1 right hand skimming the inner barrel wall
   }) => void;
   dispose: () => void;
 }
@@ -1048,6 +1053,11 @@ export function createSurfer(
     invulnBlink,
     snapYaw = 0,
     waveU = 0.35,
+    barrelPinch = 0,
+    pump = 0,
+    whitewater = 0,
+    boardPitch = 0,
+    wallDrag = 0,
   }: {
     time: number;
     lean: number;
@@ -1059,6 +1069,11 @@ export function createSurfer(
     invulnBlink: boolean;
     snapYaw?: number;
     waveU?: number;
+    barrelPinch?: number;
+    pump?: number;
+    whitewater?: number;
+    boardPitch?: number;
+    wallDrag?: number;
   }) {
     const dt =
       lastPoseTime < 0 ? 0.016 : THREE.MathUtils.clamp(time - lastPoseTime, 0, 0.05);
@@ -1066,41 +1081,78 @@ export function createSurfer(
 
     tiltGroup.visible = !invulnBlink || Math.floor(time * 16) % 2 === 0;
 
+    const safePinch = THREE.MathUtils.clamp(barrelPinch, 0, 1);
+    const safePump = THREE.MathUtils.clamp(pump, 0, 1);
+    const safeFoam = airborne ? 0 : THREE.MathUtils.clamp(whitewater, 0, 1);
+    const safeDrag = airborne ? 0 : THREE.MathUtils.clamp(wallDrag, 0, 1);
+
+    // Fluid whitewater turbulence chatter & rhythmic pumping board drive
+    const foamRoll =
+      safeFoam * (Math.sin(time * 24.0) * 0.068 + Math.cos(time * 15.7 + 1.1) * 0.045);
+    const foamPitch =
+      safeFoam * (Math.sin(time * 19.3 + 0.6) * 0.038 + Math.cos(time * 29.1) * 0.024);
+    const pumpCycle = !airborne && safePump > 0.05 ? Math.sin(time * 9.2) * safePump : 0;
+
     // Clamp excessive carving roll near the flat wave trough (u ≈ 0.08) so the rail bites naturally
     const troughBlend = THREE.MathUtils.smoothstep(waveU, 0.08, 0.18);
     const maxBank = THREE.MathUtils.lerp(0.3, 0.42, troughBlend);
     const clampedLean = THREE.MathUtils.clamp(lean, -1, 1);
-    const bankAngle = -clampedLean * maxBank;
+    const bankAngle = -clampedLean * maxBank + foamRoll;
 
     // Lift board slightly for flat bottom clearance (+3.2cm) and leaning rail edge so only ~3-5cm bites water
     const boardLift = airborne
       ? 0
-      : 0.032 + Math.max(0, 0.44 * Math.sin(Math.abs(bankAngle)) - 0.045);
+      : 0.032 +
+        Math.max(0, 0.44 * Math.sin(Math.abs(bankAngle)) - 0.045) +
+        safeFoam * 0.018 * Math.sin(time * 21.0);
 
-    // Board carving bank & yaw (nose -Z turns RIGHT +X when lean > 0!) + cutback tail slide
+    // Board carving bank, dynamic nose pitch (pump lift / landing absorption / foam chatter) & yaw
     boardGroup.position.y = boardLift;
     boardGroup.rotation.z = bankAngle;
-    boardGroup.rotation.y = -lean * 0.22 + spinAngle + snapYaw;
-    boardGroup.rotation.x = flipAngle;
+    boardGroup.rotation.y = -lean * 0.22 + spinAngle + snapYaw + foamRoll * 0.35;
+    boardGroup.rotation.x =
+      flipAngle + (airborne ? 0 : boardPitch + pumpCycle * 0.042 + foamPitch);
 
-    const effectiveCrouch = THREE.MathUtils.clamp(crouch + (inBarrel ? 0.56 : 0), 0, 1);
-    const breath = Math.sin(time * 4.5) * 0.018;
-
-    // Pelvis (Regular stance: -62° facing +X wave, leans FORWARD with negative rotX!)
-    const pelvisPitch = -0.06 - effectiveCrouch * 0.16;
-    pelvisGroup.position.set(
-      -lean * 0.1 + 0.02,
-      0.8 - effectiveCrouch * 0.24 + breath,
-      0.15 - effectiveCrouch * 0.05
+    // Photo-authentic deep barrel tuck (ref: image_3, image_6): compress deep over front thigh, even lower when tube pinches
+    const tubeTuck = inBarrel ? 0.62 + safePinch * 0.28 + crouch * 0.14 : 0;
+    const pumpSquat = !airborne ? Math.max(0, -pumpCycle) * 0.22 : 0;
+    const foamBrace = safeFoam * 0.20;
+    const effectiveCrouch = THREE.MathUtils.clamp(
+      Math.max(crouch, tubeTuck) + pumpSquat + foamBrace,
+      0,
+      1
     );
-    pelvisGroup.rotation.set(pelvisPitch, -1.08 - lean * 0.1, -lean * 0.12);
+    const deepTuck = THREE.MathUtils.smoothstep(effectiveCrouch, 0.52, 1.0);
+    const breath = Math.sin(time * 4.5) * 0.016 + pumpCycle * 0.035;
+
+    // Pelvis (Regular stance: -62° facing +X wave; hips shift back & drop low in barrel tuck like image_6)
+    const pelvisPitch = -0.06 - effectiveCrouch * 0.24 - deepTuck * 0.10;
+    pelvisGroup.position.set(
+      -lean * 0.1 + 0.02 + (inBarrel ? 0.035 : 0),
+      0.8 - effectiveCrouch * 0.31 - deepTuck * 0.05 + breath,
+      0.15 + deepTuck * 0.07 - crouch * 0.03
+    );
+    pelvisGroup.rotation.set(
+      pelvisPitch,
+      -1.08 - lean * 0.1 + deepTuck * 0.12,
+      -lean * 0.12 - safeFoam * 0.05 * Math.sin(time * 17.0)
+    );
     pelvisGroup.updateMatrix();
 
-    // Solve exact hip socket positions in board-local space -> 2-Bone Analytical IK -> Knees!
+    // Solve exact hip socket positions in board-local space -> 2-Bone Analytical IK -> Drop-knee barrel stance!
     _fHip.set(-0.118, 0.02, 0).applyMatrix4(pelvisGroup.matrix);
     _bHip.set(0.118, 0.02, 0).applyMatrix4(pelvisGroup.matrix);
-    _fPole.set(_fHip.x + 0.85, _fHip.y - 0.18, _fHip.z - 0.8);
-    _bPole.set(_bHip.x + 0.72, _bHip.y - 0.34 - effectiveCrouch * 0.14, _bHip.z - 0.56);
+    _fPole.set(
+      _fHip.x + 0.85 - deepTuck * 0.12,
+      _fHip.y - 0.16 - deepTuck * 0.08,
+      _fHip.z - 0.86 - deepTuck * 0.14
+    );
+    // Back knee tucks inward & forward behind front calf ("pig-dog / A-frame drop-knee" in image_3 & image_6)
+    _bPole.set(
+      _bHip.x + 0.72 - deepTuck * 0.26,
+      _bHip.y - 0.34 - effectiveCrouch * 0.20,
+      _bHip.z - 0.58 - deepTuck * 0.24
+    );
 
     solveTwoBoneIK(_fHip, fAnklePos, _fPole, _fKnee);
     solveTwoBoneIK(_bHip, bAnklePos, _bPole, _bKnee);
@@ -1113,35 +1165,53 @@ export function createSurfer(
     placeSegment(bShin, _bKnee, bAnklePos);
     bKnee.position.copy(_bKnee);
 
-    // Torso: forward lean (-rotX), opens further forward toward nose (-Z -> cumulative -36°)
-    const spinePitch = -0.12 - effectiveCrouch * 0.26 - (airborne ? 0.1 : 0);
-    torsoGroup.rotation.set(spinePitch, 0.46 - lean * 0.14 - snapYaw * 0.38, -lean * 0.12);
+    // Torso: folds nearly horizontal over the front knee inside pinched barrels (image_6)
+    const spinePitch =
+      -0.12 - effectiveCrouch * 0.36 - deepTuck * 0.22 - (airborne ? 0.12 : 0) + pumpCycle * 0.06;
+    torsoGroup.rotation.set(
+      spinePitch,
+      0.46 + deepTuck * 0.14 - lean * 0.14 - snapYaw * 0.38,
+      -lean * 0.12 + safeDrag * 0.08
+    );
 
-    // Neck/Head: counter-pitched UP (+rotX) to look level straight down the wave line (-16°)
-    neckGroup.rotation.set(-(pelvisPitch + spinePitch) * 0.88 - 0.04, 0.34, 0);
+    // Neck/Head: strong upward counter-pitch (+rotX) & forward turn so eyes lock onto the bright barrel exit!
+    neckGroup.rotation.set(
+      -(pelvisPitch + spinePitch) * 0.94 + deepTuck * 0.08 - 0.03,
+      0.34 + deepTuck * 0.16 - lean * 0.08,
+      lean * 0.06
+    );
 
     // Wet swept hair flows BACK (+rotX) over the occiput & nape
-    const hairFlow = 0.2 + Math.sin(time * 7.2) * 0.035;
+    const hairFlow = 0.2 + deepTuck * 0.08 + Math.sin(time * 7.2) * 0.035;
     hairMesh.rotation.x = hairFlow;
     napeHair.rotation.x = hairFlow * 0.5;
 
-    // Two-joint Arms (+rotX = forward toward -Z)
+    // Two-joint Arms: aerodynamic nose-pointing lead arm + inner-wall hand-drag skim in barrel (image_3, image_6, image_7)
     if (airborne) {
-      leftShoulder.rotation.set(0.92, 0.14, -0.22);
-      leftElbow.rotation.set(0.36, 0, 0.08);
-      rightShoulder.rotation.set(-0.32, 0, 1.15);
-      rightElbow.rotation.set(0.38, 0, 0);
-    } else if (inBarrel) {
-      leftShoulder.rotation.set(0.78, 0.1, -0.52);
-      leftElbow.rotation.set(0.58, 0, 0);
-      rightShoulder.rotation.set(0.18, -0.15, 1.08);
-      rightElbow.rotation.set(0.16, 0, 0.06);
+      leftShoulder.rotation.set(0.96, 0.18, -0.26);
+      leftElbow.rotation.set(0.42, 0, 0.1);
+      rightShoulder.rotation.set(-0.36, -0.08, 1.18);
+      rightElbow.rotation.set(0.42, 0, 0);
+    } else if (inBarrel || safeDrag > 0.15) {
+      const skim = Math.max(inBarrel ? 0.72 : 0, safeDrag);
+      const waterSkimJitter = Math.sin(time * 18.5) * 0.035 * skim;
+      // Front (left) arm reaches low & forward toward the board nose/exit mouth (image_6)
+      leftShoulder.rotation.set(0.98 + deepTuck * 0.22, 0.16, -0.34 - deepTuck * 0.12);
+      leftElbow.rotation.set(0.46 + deepTuck * 0.14, 0, 0.06);
+      // Rear/wave-side (right) arm extends out (+X) & slightly back to trail palm/fingers in the curving water wall!
+      rightShoulder.rotation.set(
+        -0.16 - deepTuck * 0.12 + waterSkimJitter,
+        -0.28 - skim * 0.18,
+        1.14 + skim * 0.22 - deepTuck * 0.08
+      );
+      rightElbow.rotation.set(0.22 + waterSkimJitter * 0.8, 0, -0.08);
     } else {
-      const sway = Math.sin(time * 2.5) * 0.06;
-      leftShoulder.rotation.set(0.38 + sway, 0, -0.92 - lean * 0.22);
-      leftElbow.rotation.set(0.46, 0, 0);
-      rightShoulder.rotation.set(-0.22 - sway, 0, 0.86 - lean * 0.22);
-      rightElbow.rotation.set(0.38, 0, 0);
+      const sway = Math.sin(time * 2.5) * 0.06 + pumpCycle * 0.22;
+      const brace = safeFoam * 0.24;
+      leftShoulder.rotation.set(0.40 + sway + effectiveCrouch * 0.28, 0.05, -0.92 - brace - lean * 0.22);
+      leftElbow.rotation.set(0.46 + effectiveCrouch * 0.12, 0, 0);
+      rightShoulder.rotation.set(-0.20 - sway + effectiveCrouch * 0.16, -0.05, 0.86 + brace - lean * 0.22);
+      rightElbow.rotation.set(0.38 + effectiveCrouch * 0.10, 0, 0);
     }
 
     // Paired Left/Right rear roostertail spray fans: visible subtle twin tail fans when cruising, strong directional plumes when carving/snapping

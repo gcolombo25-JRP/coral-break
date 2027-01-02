@@ -453,7 +453,13 @@ export class BarrelController {
       if (this.exitKind === 'clamp_spit') {
         this.barrelPinch = lerp(0.78, 0.98, progress);
         this.barrelPhase = lerp(0.74, 0.15, progress);
-        this.peelZCursor = Math.max(-14.0, this.peelZCursor - dt * 4.8);
+        const speedAdv = clamp(
+          (input.surferSpeed - input.baseSpeed * 0.98) / Math.max(4.0, input.baseSpeed * 0.35),
+          -0.45,
+          0.62
+        );
+        const collapseSweep = 4.8 * (1 - speedAdv * 0.58);
+        this.peelZCursor = Math.max(-14.0, this.peelZCursor - dt * collapseSweep);
         targetPeelZ = this.peelZCursor;
         targetPeelWidth = lerp(10.2, 9.4, progress);
         targetEnergy = lerp(1.24, 1.12, progress);

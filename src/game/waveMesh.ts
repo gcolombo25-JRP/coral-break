@@ -434,11 +434,13 @@ const WAVE_VERTEX_SHADER = /* glsl */ `
     vec3 tipPt = evalRowPoint(0.99, row, false);
     float floorY = row.collapse > 0.35 ? row.seamY + 0.18 * row.env : row.seamY - 0.04;
     float zBoundsMask = smoothstep(-94.0, -86.0, z) * (1.0 - smoothstep(18.0, 23.5, z));
-    float tipTouch = (1.0 - smoothstep(0.05, 1.35, tipPt.y - floorY))
+    float lipTouch = (1.0 - smoothstep(0.05, 1.45, tipPt.y - floorY))
                    * row.curlOn
-                   * smoothstep(0.22, 0.65, row.barrel + row.pitch * 0.6 + row.collapse * 0.5)
-                   * zBoundsMask;
-    vTouchdown = vec3(tipPt.x, tipTouch, floorY);
+                   * smoothstep(0.20, 0.62, row.barrel + row.pitch * 0.6 + row.collapse * 0.5);
+    float collapseTrail = smoothstep(0.32, 0.85, row.collapse) * 0.88;
+    float tipTouch = max(lipTouch, collapseTrail) * zBoundsMask;
+    float anchorX = mix(tipPt.x, row.seamX + 1.2, collapseTrail * 0.55);
+    vTouchdown = vec3(anchorX, tipTouch, floorY);
 
     vec4 worldPosition = modelMatrix * vec4(p0, 1.0);
     vWorldPos = worldPosition.xyz;
@@ -789,10 +791,10 @@ const WAVE_FRAGMENT_SHADER = /* glsl */ `
       finalColor = mix(finalColor, seamWater, seamBlend);
     }
 
-    // Fractal touchdown splash belt (fuses falling lip foot with boiling water surface across u=0 seam)
+    // Fractal touchdown splash belt & seaward collapse wash trail (fuses falling lip foot across u=0 seam)
     if (vTouchdown.y > 0.015 && foamErode > 0.01) {
       float dxSplash = vWorldPos.x - vTouchdown.x;
-      float splashSpan = dxSplash < 0.0 ? 4.4 : 2.8;
+      float splashSpan = dxSplash < 0.0 ? mix(5.2, 11.5, vTouchdown.y) : 3.0;
       float splashBell = exp(-(dxSplash * dxSplash) / (splashSpan * splashSpan));
       float waterZone = 1.0 - smoothstep(0.26, 0.48, u);
       float footAbove = max(0.0, vWorldPos.y - vTouchdown.z);
@@ -890,16 +892,18 @@ const OUTER_OCEAN_VERTEX_SHADER = /* glsl */ `
     worldPos.y -= skirtDrop;
 
     vec2 td = vec2(-999.0, 0.0);
-    if (aSeamFactor > 0.42 && baseZ > -95.0 && baseZ < 24.0) {
+    if (aSeamFactor > 0.24 && baseZ > -95.0 && baseZ < 24.0) {
       WaveRow row = evalRow(baseZ);
       vec3 tipPt = evalRowPoint(0.99, row, false);
       float floorY = row.collapse > 0.35 ? row.seamY + 0.18 * row.env : row.seamY - 0.04;
       float zBoundsMask = smoothstep(-94.0, -86.0, baseZ) * (1.0 - smoothstep(18.0, 23.5, baseZ));
-      float tipTouch = (1.0 - smoothstep(0.05, 1.35, tipPt.y - floorY))
+      float lipTouch = (1.0 - smoothstep(0.05, 1.45, tipPt.y - floorY))
                      * row.curlOn
-                     * smoothstep(0.22, 0.65, row.barrel + row.pitch * 0.6 + row.collapse * 0.5)
-                     * zBoundsMask;
-      td = vec2(tipPt.x, tipTouch);
+                     * smoothstep(0.20, 0.62, row.barrel + row.pitch * 0.6 + row.collapse * 0.5);
+      float collapseTrail = smoothstep(0.32, 0.85, row.collapse) * 0.90;
+      float tipTouch = max(lipTouch, collapseTrail) * zBoundsMask;
+      float anchorX = mix(tipPt.x, row.seamX + 1.2, collapseTrail * 0.55);
+      td = vec2(anchorX, tipTouch);
     }
 
     vWorldPos = worldPos;
@@ -990,18 +994,18 @@ const OUTER_OCEAN_FRAGMENT_SHADER = /* glsl */ `
       col = mix(col, vec3(0.96, 0.995, 1.0), foam * detailFade);
     }
 
-    // Matching world-space fractal touchdown splash apron across u=0 seam
-    if (vTouchdown.y > 0.015 && vSeamFactor > 0.45) {
+    // Matching world-space fractal touchdown splash apron & wide seaward whitewater trail across u=0 seam
+    if (vTouchdown.y > 0.015 && vSeamFactor > 0.25) {
       float safeLifeFoam = clamp(uLifeFoam, 0.0, 1.0);
       vec4 erodeTex = texture2D(uNoise, vec2(worldZ * 0.10 - uTime * 0.07, 0.0));
       float erodeLace = mix(erodeTex.r, erodeTex.b, 0.45);
       float foamErode = (1.0 - smoothstep(safeLifeFoam - 0.14, safeLifeFoam + 0.14, 1.0 - erodeLace))
                       * smoothstep(0.02, 0.18, safeLifeFoam);
       float dxSplash = vWorldPos.x - vTouchdown.x;
-      float splashSpan = dxSplash < 0.0 ? 4.4 : 2.8;
+      float splashSpan = dxSplash < 0.0 ? mix(5.2, 11.5, vTouchdown.y) : 3.0;
       float splashWeight = exp(-(dxSplash * dxSplash) / (splashSpan * splashSpan))
                          * vTouchdown.y
-                         * smoothstep(0.45, 0.85, vSeamFactor)
+                         * smoothstep(0.25, 0.72, vSeamFactor)
                          * foamErode;
       if (splashWeight > 0.015) {
         vec2 sp = evalFractalSplashFoam(vWorldPos.xz, uTime);
@@ -1149,52 +1153,61 @@ const FOAM_GPU_VERT = /* glsl */ `
     float ry = 0.0;
 
     if (kind < 0.5) {
-      // 0: Lip foam rollers
-      float lipActive = max(max(row.barrel, row.pitch * 1.1), row.collapse * 0.72);
-      active = smoothstep(0.24, 0.65, lipActive) * lifeMask;
+      // 0: Lip foam rollers & swept-back crest explosion plumes (photo ref: image_4..8)
+      float lipActive = max(max(row.barrel, row.pitch * 1.1), row.collapse * 0.85);
+      active = smoothstep(0.22, 0.62, lipActive) * lifeMask;
       float pulse = 0.84 + sin(uTime * 4.8 + aSeed.w) * 0.19;
-      float s = aSeed.z * pulse * active * (0.26 + row.pitch * 0.72 + row.barrel * 0.56 + row.surge * 0.20 + uSwellBoost * 0.16);
-      scaleVec = vec3(s * 1.56, s * 0.96, s * 1.92);
-      offset = vec3(sin(uTime * 3.1 + aSeed.w) * 0.24, cos(uTime * 3.6 + aSeed.w) * 0.16 + 0.14, 0.0);
+      float collapsePlume = smoothstep(0.28, 0.88, row.collapse);
+      float s = aSeed.z * pulse * active * (0.28 + row.pitch * 0.72 + row.barrel * 0.56 + collapsePlume * 0.58 + row.surge * 0.20 + uSwellBoost * 0.18);
+      scaleVec = vec3(s * (1.58 + collapsePlume * 0.55), s * (0.98 + collapsePlume * 0.62), s * 1.95);
+      offset = vec3(
+        sin(uTime * 3.1 + aSeed.w) * 0.24 - collapsePlume * 0.45 * s,
+        cos(uTime * 3.6 + aSeed.w) * 0.16 + 0.14 + collapsePlume * 0.55 * s,
+        0.0
+      );
       rx = uTime * 0.9 + aSeed.w;
       ry = aSeed.w;
     } else if (kind < 1.5) {
-      // 1: Inner-barrel foam balls (swell strongly when the tube pinches!)
+      // 1: Inner-barrel foam balls & giant collapsed whitewater cloud behind the tube
       float impactActive = aSeed.x < 0.5
-        ? max(smoothstep(0.72, 1.05, row.lipWrap) * smoothstep(0.45, 0.9, row.barrel), smoothstep(0.22, 0.68, row.collapse) * 0.88)
-        : max(max(smoothstep(0.4, 0.88, row.barrel), smoothstep(0.35, 0.85, row.pitch) * 0.85), smoothstep(0.22, 0.68, row.collapse) * 0.85);
+        ? max(smoothstep(0.72, 1.05, row.lipWrap) * smoothstep(0.45, 0.9, row.barrel), smoothstep(0.20, 0.66, row.collapse) * 0.95)
+        : max(max(smoothstep(0.4, 0.88, row.barrel), smoothstep(0.35, 0.85, row.pitch) * 0.85), smoothstep(0.20, 0.66, row.collapse) * 0.92);
       active = impactActive * lifeMask;
       float boil = 0.84 + sin(uTime * 5.2 + aSeed.w) * 0.22;
-      float s = aSeed.z * active * boil * (0.85 + uSwellBoost * 0.22) * (1.0 + safePinch * 0.48);
-      scaleVec = vec3(s * 1.65, s * 1.08, s * 1.95);
-      offset = vec3(-0.35 + cos(uTime * 2.6 + aSeed.w) * 0.3, sin(uTime * 3.2 + aSeed.w) * 0.22, 0.0);
+      float collapseCloud = smoothstep(0.25, 0.85, row.collapse);
+      float s = aSeed.z * active * boil * (0.88 + collapseCloud * 0.62 + uSwellBoost * 0.24) * (1.0 + safePinch * 0.48);
+      scaleVec = vec3(s * (1.70 + collapseCloud * 0.55), s * (1.12 + collapseCloud * 0.72), s * 2.05);
+      offset = vec3(-0.38 - collapseCloud * 0.65 * s + cos(uTime * 2.6 + aSeed.w) * 0.3, sin(uTime * 3.2 + aSeed.w) * 0.22 + collapseCloud * 0.48 * s, 0.0);
       rx = uTime * 1.1 + aSeed.w;
       ry = aSeed.w;
     } else if (kind < 2.5) {
-      // 2: Chasing whitewater boiling soup
+      // 2: Chasing whitewater boiling soup & towering rear explosion mountain
+      float collapseTower = smoothstep(0.24, 0.86, row.collapse);
       float soupActive = max(
-        smoothstep(0.2, 0.78, row.collapse),
+        smoothstep(0.18, 0.74, row.collapse),
         smoothstep(0.62, 1.02, row.barrel) * (aSeed.x < 0.34 ? 0.68 : 0.0)
       );
       active = soupActive * lifeMask;
-      float boil = 0.8 + sin(uTime * 6.0 + aSeed.w) * 0.25;
-      float s = aSeed.z * active * boil * (0.9 + row.surge * 0.3 + uSwellBoost * 0.24);
-      scaleVec = vec3(s * 1.62, s * 0.6, s * 1.9);
-      offset = vec3(-0.20 * s, 0.22 * s + 0.04, 0.0);
+      float boil = 0.82 + sin(uTime * 6.0 + aSeed.w) * 0.25;
+      float s = aSeed.z * active * boil * (0.95 + collapseTower * 0.68 + row.surge * 0.3 + uSwellBoost * 0.24);
+      float towerLift = collapseTower * smoothstep(0.22, 0.62, aSeed.x);
+      scaleVec = vec3(s * (1.75 + collapseTower * 0.65), s * (0.68 + towerLift * 1.05), s * 2.05);
+      offset = vec3(-0.42 * s - collapseTower * 0.55, 0.28 * s + towerLift * 0.65 * s + 0.05, 0.0);
       rx = uTime * 1.3 + aSeed.w;
       ry = aSeed.w * 1.4;
     } else {
-      // 3: Lip-water touchdown splash cushions
+      // 3: Lip-water touchdown splash cushions & surging broken-wave front roller
       vec3 tipCheck = evalRowPoint(aSeed.x, row, false);
       float floorY = row.collapse > 0.35 ? row.seamY + 0.18 * row.env : row.seamY - 0.04;
-      float touch = (1.0 - smoothstep(0.05, 1.25, tipCheck.y - floorY))
-                  * row.curlOn
-                  * smoothstep(0.24, 0.68, row.barrel + row.pitch * 0.6 + row.collapse * 0.4);
-      active = touch * lifeMask;
+      float lipTouch = (1.0 - smoothstep(0.05, 1.30, tipCheck.y - floorY))
+                     * row.curlOn
+                     * smoothstep(0.22, 0.66, row.barrel + row.pitch * 0.6 + row.collapse * 0.4);
+      float boreFront = smoothstep(0.30, 0.82, row.collapse) * 0.92;
+      active = max(lipTouch, boreFront) * lifeMask;
       float boil = 0.82 + sin(uTime * 5.8 + aSeed.w) * 0.24;
-      float s = aSeed.z * active * boil * (0.95 + row.closeK * 0.38 + uSwellBoost * 0.22);
-      scaleVec = vec3(s * 2.35, s * 0.66, s * 2.15);
-      offset = vec3(-0.48 * s + cos(uTime * 2.9 + aSeed.w) * 0.34, 0.0, 0.0);
+      float s = aSeed.z * active * boil * (0.98 + row.closeK * 0.38 + boreFront * 0.48 + uSwellBoost * 0.22);
+      scaleVec = vec3(s * (2.40 + boreFront * 0.60), s * (0.70 + boreFront * 0.52), s * 2.20);
+      offset = vec3(-0.55 * s - boreFront * 0.85 + cos(uTime * 2.9 + aSeed.w) * 0.34, boreFront * 0.24 * s, 0.0);
       rx = uTime * 1.25 + aSeed.w;
       ry = aSeed.w * 1.3;
     }
@@ -1216,7 +1229,7 @@ const FOAM_GPU_VERT = /* glsl */ `
       offset.y = 0.0;
     } else if (kind > 2.5) {
       float floorY = row.collapse > 0.35 ? row.seamY + 0.18 * row.env : row.seamY - 0.04;
-      p0.y = floorY + scaleVec.y * 0.26;
+      p0.y = floorY + scaleVec.y * 0.28;
     }
 
     float wobble = sin(position.x * 3.1 + uTime * 2.8) * cos(position.z * 2.9 - uTime * 2.3) * 0.14

@@ -403,6 +403,43 @@ async function main() {
     origDispose();
     console.log('✓ particles.ts verified (5 kinds, aSeed, decay, shared texture ownership)');
 
+    // 7. Speed-responsive barrel collapse escape check
+    let fastPeelZ = 0;
+    let slowPeelZ = 0;
+    let foundClampSpit = false;
+    for (let seed = 1; seed < 80; seed++) {
+      const cFast = new barrelMod.BarrelController();
+      const cSlow = new barrelMod.BarrelController();
+      const rFast = createRng(seed * 97 + 11);
+      const rSlow = createRng(seed * 97 + 11);
+      cFast.start(3, 0.3, 10, rFast);
+      cSlow.start(3, 0.3, 10, rSlow);
+      const oFast = { ...bOut };
+      const oSlow = { ...bOut };
+      for (let s = 0; s < 900; s++) {
+        cFast.step({ dt: 1 / 30, elapsedTime: s / 30, inBarrel: true, surferSpeed: 40, baseSpeed: 28, crouching: true, waveSet: 3, swellBoost: 0.3 }, oFast, rFast);
+        cSlow.step({ dt: 1 / 30, elapsedTime: s / 30, inBarrel: true, surferSpeed: 20, baseSpeed: 28, crouching: false, waveSet: 3, swellBoost: 0.3 }, oSlow, rSlow);
+        if (oFast.subPhase === 'collapsing' && oSlow.subPhase === 'collapsing' && oFast.nextSectionHint === 'closeout') {
+          for (let k = 0; k < 18; k++) {
+            cFast.step({ dt: 1 / 30, elapsedTime: (s + k) / 30, inBarrel: true, surferSpeed: 42, baseSpeed: 28, crouching: true, waveSet: 3, swellBoost: 0.3 }, oFast, rFast);
+            cSlow.step({ dt: 1 / 30, elapsedTime: (s + k) / 30, inBarrel: true, surferSpeed: 19, baseSpeed: 28, crouching: false, waveSet: 3, swellBoost: 0.3 }, oSlow, rSlow);
+          }
+          fastPeelZ = oFast.targetPeelZ;
+          slowPeelZ = oSlow.targetPeelZ;
+          foundClampSpit = true;
+          break;
+        }
+        if (oFast.completed || oSlow.completed) break;
+      }
+      if (foundClampSpit) break;
+    }
+    assert.ok(foundClampSpit, 'expected to test a clamp_spit collapse run');
+    assert.ok(
+      fastPeelZ > slowPeelZ + 0.8,
+      `fast tucked surfer should hold collapse front further behind (${fastPeelZ.toFixed(2)} > ${slowPeelZ.toFixed(2)})`
+    );
+    console.log(`✓ speed-responsive barrel escape verified (fast peelZ=${fastPeelZ.toFixed(2)} vs slow peelZ=${slowPeelZ.toFixed(2)})`);
+
     console.log('ALL REALISM CHECKS PASSED');
   } finally {
     await server.close();

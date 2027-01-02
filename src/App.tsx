@@ -123,7 +123,7 @@ const PRACTICE_CONTROLS = [
   { action: '좌 · 우 카빙', key: '← / → (A · D)', gyro: '좌·우 기울이기 (Roll)' },
   { action: '급변침 스냅', key: 'Shift+←/→ · 더블탭', gyro: '좌↔우 빠른 반전 기울기' },
   { action: '가속 · 펌핑', key: '↑ (W)', gyro: '앞 숙이기 · 수평 흔들기' },
-  { action: '감속 · 웅크리기', key: '↓ (S)', gyro: '몸 쪽 당기기 · 배럴 홀드' },
+  { action: '배럴 턱(가속) · 감속', key: '↓ (S)', gyro: '배럴 안 웅크려 가속 · 오픈 감속' },
   { action: '점프 · 공중 트릭', key: 'Space · ←→스핀 ↑↓플립', gyro: 'AIR 탭 (급기울기 스핀)' },
   { action: '카메라 · 소리 · 영점', key: 'C · M (Esc 나가기)', gyro: '상단 버튼 · 영점 보정' },
 ] as const;
@@ -604,7 +604,10 @@ export function App() {
                   <kbd className="kbd">Shift</kbd> / 더블탭 급변침
                 </span>
                 <span className="key-item">
-                  <kbd className="kbd">↓</kbd> 웅크리기
+                  <kbd className="kbd">↑</kbd> 펌핑
+                </span>
+                <span className="key-item">
+                  <kbd className="kbd">↓</kbd> {hud.inBarrel ? '배럴 턱(가속)' : '웅크리기'}
                 </span>
                 <span className="key-item">
                   <kbd className="kbd">Space</kbd> 점프
@@ -650,6 +653,28 @@ export function App() {
                   {localGyroZeroFlash ? '완료' : '영점'}
                 </button>
               )}
+              <button
+                id="btn-touch-crouch"
+                className={`touch-btn sub-touch-btn ${hud.inBarrel ? 'tuck-active' : ''}`}
+                aria-label="웅크리기 및 배럴 턱"
+                onPointerDown={() => engineRef.current?.setTouchControl('crouch', true)}
+                onPointerUp={() => engineRef.current?.setTouchControl('crouch', false)}
+                onPointerLeave={() => engineRef.current?.setTouchControl('crouch', false)}
+                onPointerCancel={() => engineRef.current?.setTouchControl('crouch', false)}
+              >
+                {hud.inBarrel ? '턱+' : '턱'}
+              </button>
+              <button
+                id="btn-touch-pump"
+                className="touch-btn sub-touch-btn pump-touch-btn"
+                aria-label="펌핑 가속"
+                onPointerDown={() => engineRef.current?.setTouchControl('pump', true)}
+                onPointerUp={() => engineRef.current?.setTouchControl('pump', false)}
+                onPointerLeave={() => engineRef.current?.setTouchControl('pump', false)}
+                onPointerCancel={() => engineRef.current?.setTouchControl('pump', false)}
+              >
+                펌핑
+              </button>
               <button
                 className="touch-btn jump-btn"
                 aria-label="점프"

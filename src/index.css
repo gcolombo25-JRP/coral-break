@@ -926,6 +926,25 @@ button {
   color: #fff;
 }
 
+.touch-btn.sub-touch-btn {
+  width: 48px;
+  height: 48px;
+  font-size: 12px;
+  letter-spacing: -0.02em;
+}
+
+.touch-btn.pump-touch-btn {
+  background: rgba(224, 249, 252, 0.88);
+  border-color: rgba(8, 179, 168, 0.6);
+  color: #065f6b;
+}
+
+.touch-btn.sub-touch-btn.tuck-active {
+  background: linear-gradient(135deg, rgba(14, 165, 233, 0.92), rgba(8, 179, 168, 0.92));
+  border-color: rgba(255, 255, 255, 0.9);
+  color: #fff;
+}
+
 .local-gyro-btn.off {
   opacity: 0.72;
 }
@@ -2342,6 +2361,11 @@ body.phone-ctrl-active {
     width: 42px;
     height: 42px;
     font-size: 10px;
+  }
+  .touch-btn.sub-touch-btn {
+    width: 44px;
+    height: 44px;
+    font-size: 11px;
   }
   .touch-controls {
     display: flex;

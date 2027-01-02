@@ -137,6 +137,10 @@ export class SurfEngine {
   private airborne = false;
   private lean = 0;
   private crouch = 0;
+  private boardPitch = 0;
+  private pumpAnim = 0;
+  private wallDragTimer = 0;
+  private spitBoost = 0;
 
   // Tricks
   private spinAngle = 0;
@@ -696,6 +700,12 @@ export class SurfEngine {
     this.airOffset = 0;
     this.velY = 0;
     this.airborne = false;
+    this.lean = 0;
+    this.crouch = 0;
+    this.boardPitch = 0;
+    this.pumpAnim = 0;
+    this.wallDragTimer = 0;
+    this.spitBoost = 0;
     this.spinAngle = 0;
     this.targetSpin = 0;
     this.flipAngle = 0;
@@ -797,6 +807,10 @@ export class SurfEngine {
     this.airborne = false;
     this.lean = 0;
     this.crouch = 0;
+    this.boardPitch = 0;
+    this.pumpAnim = 0;
+    this.wallDragTimer = 0;
+    this.spitBoost = 0;
     this.spinAngle = 0;
     this.targetSpin = 0;
     this.flipAngle = 0;
@@ -1124,12 +1138,24 @@ export class SurfEngine {
     this.inputIdleTimer = 0;
     this.airborne = true;
     const wp = this.getWaveParams();
-    // Higher launch when carving near the upper lip or during a double-up surge!
-    const lipBonus = THREE.MathUtils.smoothstep(this.surferU, 0.35, 0.66);
+    getWaveBreakProfile(0, wp, this._breakProfile);
+
+    // Inside a roofed barrel tube, execute a realistic low chop-hop skim instead of phasing through the water ceiling!
+    const roofedTube =
+      this.inBarrel ||
+      (this._breakProfile.barrel > 0.56 &&
+        this._breakProfile.lipWrap > 0.52 &&
+        this.surferU >= 0.22);
+
+    const lipBonus = roofedTube ? 0 : THREE.MathUtils.smoothstep(this.surferU, 0.35, 0.66);
     const surgeHere = getWaveSurgeFactor(0, wp.travelDist, wp.time, wp.swellBoost ?? 0);
     const surgeBoost = surgeHere * 2.3 + this.swellBoost * 1.4;
-    this.velY = 9.2 + lipBonus * 4.4 + surgeBoost;
-    this.fovKick = Math.max(this.fovKick, 3.0 + lipBonus * 2.8 + surgeHere * 2.0);
+    this.velY = roofedTube ? 4.8 + surgeHere * 0.9 : 9.2 + lipBonus * 4.4 + surgeBoost;
+    this.fovKick = Math.max(
+      this.fovKick,
+      roofedTube ? 1.8 : 3.0 + lipBonus * 2.8 + surgeHere * 2.0
+    );
+    this.boardPitch = Math.max(this.boardPitch, roofedTube ? 0.08 : 0.14);
     this.airTricksCount = 0;
     this.airTrickNames = [];
     this.targetSpin = 0;
@@ -1138,11 +1164,16 @@ export class SurfEngine {
     this.flipAngle = 0;
     this.audio.playJump();
 
-    getWaveBreakProfile(0, wp, this._breakProfile);
     const isCloseoutEscape =
-      this.waveSection === 'closeout' && this._breakProfile.pitch > 0.4 && lipBonus > 0.3;
+      !roofedTube &&
+      this.waveSection === 'closeout' &&
+      this._breakProfile.pitch > 0.4 &&
+      lipBonus > 0.3;
     const isSurgeLip =
-      !isCloseoutEscape && lipBonus > 0.48 && (surgeHere > 0.42 || this.swellBoost > 0.45);
+      !roofedTube &&
+      !isCloseoutEscape &&
+      lipBonus > 0.48 &&
+      (surgeHere > 0.42 || this.swellBoost > 0.45);
     if (isCloseoutEscape) {
       this.addScore(220);
       this.showToast('클로즈아웃 탈출 에어!', 220 * this.combo);
@@ -1160,10 +1191,10 @@ export class SurfEngine {
     const bigLaunch = isSurgeLip || isCloseoutEscape;
     this.particles.burst({
       pos: this._wavePos,
-      count: bigLaunch ? 18 : 11,
-      speed: bigLaunch ? 8.8 : 7.0,
+      count: roofedTube ? 7 : bigLaunch ? 18 : 11,
+      speed: roofedTube ? 5.4 : bigLaunch ? 8.8 : 7.0,
       spread: bigLaunch ? 1.35 : 1.05,
-      upward: bigLaunch ? 1.08 : 0.9,
+      upward: roofedTube ? 0.55 : bigLaunch ? 1.08 : 0.9,
       life: bigLaunch ? 0.72 : 0.55,
       size: bigLaunch ? 0.68 : 0.54,
       color: bigLaunch ? 0xd9ffff : 0xf4ffff,
@@ -1171,10 +1202,10 @@ export class SurfEngine {
     });
     this.particles.burst({
       pos: this._wavePos,
-      count: bigLaunch ? 14 : 9,
-      speed: bigLaunch ? 9.8 : 8.2,
+      count: roofedTube ? 6 : bigLaunch ? 14 : 9,
+      speed: roofedTube ? 6.2 : bigLaunch ? 9.8 : 8.2,
       spread: 1.25,
-      upward: 1.22,
+      upward: roofedTube ? 0.72 : 1.22,
       life: 0.65,
       size: 0.34,
       color: 0xe6ffff,
@@ -1183,6 +1214,7 @@ export class SurfEngine {
   }
 
   private performAirSpin(dir: 1 | -1): void {
+    if (this.inBarrel || this.airOffset < 0.75) return;
     if (Math.abs(this.targetSpin - this.spinAngle) > Math.PI * 1.4) return;
     this.targetSpin += dir * Math.PI * 2;
     this.airTricksCount += 1;
@@ -1191,7 +1223,7 @@ export class SurfEngine {
   }
 
   private performAirFlip(): void {
-    if (Math.abs(this.targetFlip - this.flipAngle) > Math.PI * 1.4) return;
+    if (this.inBarrel || this.airOffset < 0.85) return;
     this.targetFlip += Math.PI * 2;
     this.airTricksCount += 1;
     this.airTrickNames.push('백플립 에어!');
@@ -1415,31 +1447,43 @@ export class SurfEngine {
   private spawnWavePattern(params: WaveEvalParams): void {
     const spawnZ = -88;
     const aheadBarrel = getLocalBarrelFactor(spawnZ, params.travelDist, params.time, params.barrelStrength);
+    const activeTube =
+      this.waveSection === 'barrel' || this.barrelClose > 0.35 || aheadBarrel > 0.5;
+    const heavyCloseout = this.waveSection === 'closeout';
     const roll = Math.random();
 
-    if (aheadBarrel > 0.5 && roll < 0.58) {
+    if (activeTube && roll < 0.62) {
       // Rewarding BARREL LINE: shells curving deep inside the emerald pocket + Sun Ring!
       const pocketU = 0.36 + Math.random() * 0.14;
       this.spawnEntity('shell', pocketU, spawnZ, 0.72);
       this.spawnEntity('shell', pocketU + 0.02, spawnZ - 6, 0.72);
       this.spawnEntity('ring', pocketU, spawnZ - 12, 0.95);
-    } else if (roll < 0.36) {
+    } else if (!this.inBarrel && roll < 0.36) {
       // Aerial LIP LINE: Sun Ring hovering above the wave crest!
       this.spawnEntity('ring', 0.56, spawnZ, 3.2);
       this.spawnEntity('shell', 0.5, spawnZ + 5, 0.85);
     } else if (roll < 0.72) {
-      // Carve obstacle + safe reward line
-      const hazU = 0.2 + Math.random() * 0.38;
+      // Carve obstacle + safe reward line (keep hazards clear of enclosed tube corridor & thick closeout soup!)
+      let hazU = 0.2 + Math.random() * 0.38;
+      if (activeTube && hazU > 0.24 && hazU < 0.60) {
+        hazU = Math.random() < 0.65 ? 0.14 + Math.random() * 0.07 : 0.61 + Math.random() * 0.05;
+      } else if (heavyCloseout && hazU > 0.26) {
+        hazU = 0.14 + Math.random() * 0.09;
+      }
       const hazKind: SpawnEntityKind =
-        this.waveSet >= 2 && Math.random() < 0.36
+        this.waveSet >= 2 && Math.random() < 0.36 && !activeTube
           ? 'fin'
           : Math.random() < 0.5
           ? 'buoy'
           : 'rock';
       this.spawnEntity(hazKind, hazU, spawnZ, 0);
 
-      // Put a tempting shell arc in the opposite lane
-      const safeU = hazU > 0.38 ? 0.2 + Math.random() * 0.1 : 0.48 + Math.random() * 0.1;
+      // Put a tempting shell arc in the opposite lane (or clean barrel corridor)
+      const safeU = activeTube
+        ? 0.38 + Math.random() * 0.12
+        : hazU > 0.38
+        ? 0.2 + Math.random() * 0.1
+        : 0.48 + Math.random() * 0.1;
       this.spawnEntity('shell', safeU, spawnZ - 2, 0.72);
       this.spawnEntity('shell', safeU, spawnZ - 9, 0.72);
     } else {
@@ -1744,8 +1788,16 @@ export class SurfEngine {
         if (bOut.spitTriggered) {
           this.emitBarrelSpit(this.getWaveParams());
           this.audio.playBarrelSpit(0.75 + this.swellBoost * 0.25);
-          this.cameraShake = Math.max(this.cameraShake, 0.14);
-          this.dropletTimer = Math.max(this.dropletTimer, 0.55);
+          this.cameraShake = Math.max(this.cameraShake, this.inBarrel ? 0.26 : 0.14);
+          this.dropletTimer = Math.max(this.dropletTimer, this.inBarrel ? 0.85 : 0.55);
+          if (this.inBarrel) {
+            // Pneumatic barrel spit blowout shoots the tucked surfer forward toward the exit mouth!
+            this.spitBoost = 5.2;
+            this.speed = Math.min(this.speed + 3.4, activeSetForBarrel.baseSpeed + 20);
+            this.fovKick = Math.max(this.fovKick, 3.8);
+            this.boardPitch = Math.max(this.boardPitch, 0.085);
+            this.waveCatchPressure = Math.max(0, this.waveCatchPressure - 0.35);
+          }
         }
         if (bOut.reopenTriggered && this.inBarrel) {
           const bonus = this.addScore(150);
@@ -1753,6 +1805,17 @@ export class SurfEngine {
           this.fovKick = Math.max(this.fovKick, 2.2);
         }
         if (bOut.completed) {
+          const cleanSpitEscape =
+            bOut.nextSectionHint === 'closeout' &&
+            this.inBarrel &&
+            this.peelZ > -3.2 &&
+            this.isPlayerScoringActive();
+          if (cleanSpitEscape) {
+            const bonus = this.addScore(240);
+            this.showToast('배럴 스핏 탈출!!', bonus);
+            this.fovKick = Math.max(this.fovKick, 3.6);
+            this.spitBoost = Math.max(this.spitBoost, 4.2);
+          }
           this.waveSection = bOut.nextSectionHint;
           this.barrelSubPhase = 'none';
           if (this.waveSection === 'closeout') {
@@ -1838,8 +1901,13 @@ export class SurfEngine {
           targetLifeFoam = 0.96;
           peelLerp = 1.1;
         } else if (this.waveSection === 'closeout') {
-          // Smooth barrel collapse end sweeping forward across the surfer
-          this.peelZ = Math.max(-14.0, this.peelZ - dt * 5.2);
+          // Smooth barrel collapse end sweeping forward across the surfer (resisted when pumping fast!)
+          const escapeAdv = THREE.MathUtils.clamp(
+            (this.speed - activeSetForBarrel.baseSpeed) / Math.max(4.0, activeSetForBarrel.baseSpeed * 0.35),
+            -0.35,
+            0.55
+          );
+          this.peelZ = Math.max(-14.0, this.peelZ - dt * 5.2 * (1 - escapeAdv * 0.48));
           targetPeelZ = this.peelZ;
           targetWidth = 10.2;
           targetEnergy = 1.18;
@@ -1900,9 +1968,10 @@ export class SurfEngine {
     const left = this.keys.has('ArrowLeft') || this.keys.has('KeyA') || this.touchInput.left;
     const right = this.keys.has('ArrowRight') || this.keys.has('KeyD') || this.touchInput.right;
     const keyPump = this.keys.has('ArrowUp') || this.keys.has('KeyW') || this.touchInput.pump;
-    const keyStall = this.keys.has('ArrowDown') || this.keys.has('KeyS') || this.touchInput.crouch;
+    const keyCrouchOrStall =
+      this.keys.has('ArrowDown') || this.keys.has('KeyS') || this.touchInput.crouch;
     const hasSteerButton = left || right;
-    const hasPitchButton = keyPump || keyStall;
+    const hasPitchButton = keyPump || keyCrouchOrStall;
 
     let remoteRoll = 0;
     let remotePitch = 0;
@@ -1980,13 +2049,11 @@ export class SurfEngine {
     if (this.gameoverRestartLock > 0) this.gameoverRestartLock = Math.max(0, this.gameoverRestartLock - dt);
     if (this.remoteSpinCooldown > 0) this.remoteSpinCooldown -= dt;
     if (this.remotePumpBoost > 0) this.remotePumpBoost = Math.max(0, this.remotePumpBoost - dt * 1.35);
-
-    const pump =
-      keyPump || remotePumpHeld || (!keyStall && remotePitch > 0.32) || this.remotePumpBoost > 0.2;
-    const stall = keyStall || (!keyPump && remotePitch < -0.42);
+    if (this.spitBoost > 0) this.spitBoost = Math.max(0, this.spitBoost - dt * 2.4);
 
     // Sample current slope, surge & collapsing whitewater soup from the single-source wave math
     const preParams = this.getWaveParams();
+    prepareWaveRow(0, preParams, this._impactRow);
     sampleWaveNormal(this.surferU, 0, preParams, this._waveNormal);
     getWaveBreakProfile(0, preParams, this._breakProfile);
     const surgeHere = getWaveSurgeFactor(0, preParams.travelDist, preParams.time, this.swellBoost);
@@ -1995,6 +2062,26 @@ export class SurfEngine {
       : 0;
     this.inWhitewater = this.whitewaterAmount > 0.22;
 
+    // Context-aware crouch vs stall:
+    // Inside a barrel (or active barrel pocket), Down/S/Crouch tucks low for aerodynamic tube trim (+speed!)
+    // instead of braking into a wipeout; on an open face, Down/S acts as a Controlled Stall to pull into an approaching tube.
+    const inTubeZone =
+      this.inBarrel ||
+      (this.waveSection === 'barrel' &&
+        this._breakProfile.barrel > 0.42 &&
+        this.surferU >= 0.20 &&
+        this.surferU <= 0.66);
+    const crouchHeld =
+      keyCrouchOrStall || remoteCrouch || (!keyPump && remotePitch < -0.42);
+    const isBarrelTuck = crouchHeld && inTubeZone;
+    const stall = !inTubeZone && (keyCrouchOrStall || (!keyPump && remotePitch < -0.42));
+    const pump =
+      keyPump ||
+      remotePumpHeld ||
+      (!keyCrouchOrStall && remotePitch > 0.32) ||
+      this.remotePumpBoost > 0.2;
+    this.pumpAnim = THREE.MathUtils.damp(this.pumpAnim, pump && !this.airborne ? 1 : 0, 8.5, dt);
+
     if (isTitle) {
       // Relaxed live demo carving smoothly inside the sunlit wave
       const targetU = 0.34 + Math.sin(this.elapsedTime * 0.55) * 0.14;
@@ -2002,6 +2089,7 @@ export class SurfEngine {
       this.surferU += this.surferVelU * dt;
       this.lean = THREE.MathUtils.lerp(this.lean, this.surferVelU * 3.8, dt * 6);
       this.crouch = THREE.MathUtils.lerp(this.crouch, 0.2 + Math.sin(this.elapsedTime * 1.1) * 0.1, dt * 4);
+      this.boardPitch = THREE.MathUtils.damp(this.boardPitch, 0, 7.0, dt);
       this.speed = 18 + this.swellBoost * 2.5;
     } else if (isRiding) {
       const keySteer =
@@ -2049,13 +2137,40 @@ export class SurfEngine {
       }
       this.prevHasSteerButton = hasSteerButton;
 
-      const accelU = this.airborne ? 0.55 : 2.25;
+      const steepness = THREE.MathUtils.clamp(-this._waveNormal.x, 0, 1);
+      // Whitewater foam softens rail grip slightly (22% less bite in heavy soup) while remaining responsive
+      const foamSlip = 1.0 - this.whitewaterAmount * 0.22;
+      const accelU = (this.airborne ? 0.55 : 2.30) * foamSlip;
       this.surferVelU += steer * accelU * dt;
-      // When hands-off in match mode, gently slide down the wave face instead of auto-holding the pocket line
-      if (isIdlePlaying && !this.airborne) {
-        this.surferVelU -= 0.45 * dt;
+
+      // Real wave-face hydrodynamics (grounded only):
+      // 1) Gravity slides the board down steep faces (-u)
+      // 2) Upward shoaling suction ("draw-up") pulls water & board up toward the pitching crest (+u)
+      // 3) Collapsing whitewater bore pushes the board seaward down the face (-u)
+      // 4) Crashing full-wrap lip impact line (u < 0.22 when closeK > 0.35) deflects the board inward (+u) into the safe barrel corridor
+      if (!this.airborne) {
+        const faceGravityU = -steepness * 0.42 * (isIdlePlaying ? 1.55 : 0.62);
+        const drawUpSuctionU =
+          (this._breakProfile.jack * 0.22 + this._breakProfile.pitch * 0.30) *
+          THREE.MathUtils.smoothstep(this.surferU, 0.14, 0.54) *
+          (1.0 - this._breakProfile.collapse * 0.85);
+        const whitewaterPushU = -this.whitewaterAmount * (0.48 + this._breakProfile.collapse * 0.34);
+        const lipImpactZone =
+          this._impactRow.closeK > 0.35
+            ? (1.0 - THREE.MathUtils.smoothstep(this.surferU, 0.11, 0.24)) *
+              this._impactRow.closeK
+            : 0;
+        const lipSplashDeflectU = lipImpactZone * 0.82;
+        if (lipImpactZone > 0.25) {
+          this.cameraShake = Math.max(this.cameraShake, lipImpactZone * 0.20);
+          this.dropletTimer = Math.max(this.dropletTimer, 0.3);
+        }
+        this.surferVelU +=
+          (faceGravityU + drawUpSuctionU + whitewaterPushU + lipSplashDeflectU) * dt;
       }
-      this.surferVelU *= Math.pow(0.06, dt); // Smooth water rail grip damping
+
+      const gripDamp = THREE.MathUtils.lerp(0.06, 0.13, this.whitewaterAmount);
+      this.surferVelU *= Math.pow(gripDamp, dt); // Smooth water rail grip damping
       this.surferU = THREE.MathUtils.clamp(this.surferU + this.surferVelU * dt, SURFER_U_MIN, SURFER_U_MAX);
 
       this.snapYaw *= Math.pow(0.025, dt);
@@ -2064,12 +2179,19 @@ export class SurfEngine {
       this.lean = THREE.MathUtils.lerp(this.lean, steer * 0.95 + this.surferVelU * 1.2, dt * 9);
       this.crouch = THREE.MathUtils.lerp(
         this.crouch,
-        Math.max(stall || remoteCrouch ? 1 : 0, this.snapCrouchBoost),
+        Math.max(crouchHeld ? 1 : 0, this.snapCrouchBoost),
         dt * 10
       );
 
-      // Slope-responsive speed + real pocket sweet spot vs. collapsing whitewater drag!
-      const steepness = THREE.MathUtils.clamp(-this._waveNormal.x, 0, 1);
+      // Dynamic board nose pitch: lifts on pump/spit acceleration, dips slightly when dropping down face, recovers via spring
+      const targetPitch =
+        (pump ? 0.045 : 0) +
+        this.spitBoost * 0.012 -
+        (stall ? 0.04 : 0) +
+        THREE.MathUtils.clamp(this.surferVelU * 0.035, -0.05, 0.05);
+      this.boardPitch = THREE.MathUtils.damp(this.boardPitch, targetPitch, 8.0, dt);
+
+      // Slope-responsive speed + real pocket sweet spot + aerodynamic barrel tuck vs. collapsing whitewater drag!
       const slopeDelta = this.airborne ? 0 : -this.surferVelU * steepness * 9.5;
       this.inPocketSweetSpot =
         !this.airborne && !this.inWhitewater && this.peelZ >= -2.5 && this.peelZ <= 12.5;
@@ -2079,8 +2201,13 @@ export class SurfEngine {
       const shoulderLoss = this.waveSection === 'shoulder' ? -2.2 : 0;
       const soupDrag = this.inWhitewater ? -this.whitewaterAmount * 6.8 : 0;
       const surgePush = surgeHere * 3.8 + this.swellBoost * BIG_SWELL_SPEED_BOOST;
-      const barrelTuckBoost = remoteCrouch && this.inBarrel ? 3.0 : 0;
-      const pitchSpeedDelta = hasPitchButton ? 0 : remotePitch * 4.4;
+      // Tucking low inside the barrel cuts air drag & holds trim through pinching sections on ALL input devices!
+      const barrelTuckBoost = isBarrelTuck
+        ? 3.4 + this.barrelPinch * 1.8
+        : this.inBarrel
+        ? 1.1
+        : 0;
+      const pitchSpeedDelta = hasPitchButton || inTubeZone ? 0 : remotePitch * 4.4;
       const pumpPulseBonus = this.remotePumpBoost * 4.2;
       const idleDrag = isIdlePlaying ? -7.5 : 0;
       const rawTarget =
@@ -2091,17 +2218,18 @@ export class SurfEngine {
         shoulderLoss +
         soupDrag +
         barrelTuckBoost +
+        this.spitBoost +
         pitchSpeedDelta +
         pumpPulseBonus +
         idleDrag +
         (keyPump || remotePumpHeld ? 5.2 : 0) -
-        (keyStall ? 4.5 : 0);
-      const targetSpeed = THREE.MathUtils.clamp(rawTarget, isIdlePlaying ? 10 : 12, activeSet.baseSpeed + 19);
-      this.speed = THREE.MathUtils.lerp(this.speed, targetSpeed, dt * 4.0);
+        (stall && keyCrouchOrStall ? 4.2 : 0);
+      const targetSpeed = THREE.MathUtils.clamp(rawTarget, isIdlePlaying ? 10 : 12, activeSet.baseSpeed + 20);
+      this.speed = THREE.MathUtils.lerp(this.speed, targetSpeed, dt * 4.2);
 
       // Subtle buffet rattle while punching through collapsing whitewater foam
       if (this.inWhitewater) {
-        this.cameraShake = Math.max(this.cameraShake, this.whitewaterAmount * 0.22);
+        this.cameraShake = Math.max(this.cameraShake, this.whitewaterAmount * 0.24);
       }
 
       // Dynamic stall response: big waves overtake & crash; gentle waves subside & flatten
@@ -2111,7 +2239,7 @@ export class SurfEngine {
 
         const stallPace = activeSet.baseSpeed * 0.8;
         const slowRatio = THREE.MathUtils.clamp((stallPace - this.speed) / 5.5, 0, 1);
-        const isSlowOrStalled = !this.airborne && (stall || slowRatio > 0.12);
+        const isSlowOrStalled = !this.airborne && !isBarrelTuck && (stall || slowRatio > 0.12);
         const isPowerfulWave =
           this.waveSection !== 'forming' &&
           this.waveSection !== 'dissipating' &&
@@ -2149,8 +2277,8 @@ export class SurfEngine {
             this.audio.playWaveFade();
           }
         } else {
-          // Pumping / riding fast recovers wave height and escapes overtaking lip
-          const recoverRate = pump ? 1.05 : 0.58;
+          // Pumping, barrel tucking, or riding fast recovers wave height and escapes overtaking lip
+          const recoverRate = pump || isBarrelTuck ? 1.12 : 0.58;
           this.waveCatchPressure = Math.max(0, this.waveCatchPressure - dt * recoverRate);
           this.waveFadeAmount = Math.max(0, this.waveFadeAmount - dt * recoverRate);
         }
@@ -2223,6 +2351,22 @@ export class SurfEngine {
         this.cameraShake = Math.max(this.cameraShake, 0.14);
         this.audio.playLand();
 
+        // Physical landing knee compression & spin alignment feedback (clean boost vs tail-slide scrub)
+        const spinError = Math.abs(this.targetSpin - this.spinAngle);
+        const flipError = Math.abs(this.targetFlip - this.flipAngle);
+        const sloppyLanding = spinError > 1.05 || flipError > 0.95;
+        this.snapCrouchBoost = Math.max(this.snapCrouchBoost, sloppyLanding ? 0.86 : 0.62);
+        this.boardPitch = Math.min(this.boardPitch, sloppyLanding ? -0.13 : -0.075);
+
+        if (sloppyLanding && isPlaying && this.airTricksCount > 0) {
+          const slideSign = this.targetSpin >= this.spinAngle ? 1 : -1;
+          this.snapYaw = slideSign * 0.42;
+          this.speed = Math.max(13, this.speed - 2.6);
+          this.cameraShake = Math.max(this.cameraShake, 0.24);
+        } else if (isPlaying && this.airTricksCount > 0) {
+          this.speed = Math.min(activeSet.baseSpeed + 20, this.speed + 1.8);
+        }
+
         // Splash landing burst
         sampleWavePoint(this.surferU, 0, waveParams, this._wavePos);
         this.particles.burst({
@@ -2249,15 +2393,20 @@ export class SurfEngine {
         });
 
         if (isPlaying && this.airTricksCount > 0) {
-          const pts = 180 * this.airTricksCount;
-          const flowBonus = this.registerFlowMove('air');
+          const rawPts = 180 * this.airTricksCount;
+          const pts = sloppyLanding ? Math.round(rawPts * 0.65) : rawPts;
+          const flowBonus = sloppyLanding ? 0 : this.registerFlowMove('air');
           this.resetSnapFreshness();
-          this.bumpCombo(1);
+          if (!sloppyLanding) this.bumpCombo(1);
           const gained = this.addScore(pts + flowBonus);
           this.bestAirCombo = Math.max(this.bestAirCombo, this.airTricksCount);
           const label = this.airTrickNames[this.airTrickNames.length - 1] || '에어 트릭!';
           this.showToast(
-            flowBonus > 0 ? `${label} · 플로우!` : `${label} 클린 랜딩`,
+            sloppyLanding
+              ? `${label} 슬라이드 랜딩`
+              : flowBonus > 0
+              ? `${label} · 플로우!`
+              : `${label} 클린 랜딩`,
             gained
           );
         }
@@ -2409,6 +2558,17 @@ export class SurfEngine {
     }
     this.surfer.root.quaternion.slerp(this._targetQuat, Math.min(1, dt * 11));
 
+    // Photo-authentic right-hand inner-wall skim when tucked high/inside a hollow pocket (ref: image_3, image_5, image_7)
+    const wallDragStrength =
+      !this.airborne && (this.inBarrel || (this._surfSample.barrel > 0.42 && this.surferU > 0.30))
+        ? THREE.MathUtils.clamp(
+            (this.inBarrel ? 0.72 : 0.32) +
+              THREE.MathUtils.smoothstep(this.surferU, 0.28, 0.56) * 0.28,
+            0,
+            1
+          )
+        : 0;
+
     this.surfer.updatePose({
       time: this.elapsedTime,
       lean: this.lean,
@@ -2420,7 +2580,49 @@ export class SurfEngine {
       invulnBlink: this.invulnTimer > 0,
       snapYaw: this.snapYaw,
       waveU: this.surferU,
+      barrelPinch: this.barrelPinch,
+      pump: this.pumpAnim,
+      whitewater: this.whitewaterAmount,
+      boardPitch: this.boardPitch,
+      wallDrag: wallDragStrength,
     });
+
+    // Emit crisp rooster-tail hand-skim droplets & mist off the inner barrel wall (visible in image_5 & image_7!)
+    if (wallDragStrength > 0.45) {
+      this.wallDragTimer += dt;
+      if (this.wallDragTimer >= 0.045) {
+        this.wallDragTimer = 0;
+        const handU = Math.min(0.68, this.surferU + 0.055);
+        sampleWavePoint(handU, 0.12, waveParams, this._ambientSprayPos);
+        this._ambientSprayPos.y += 0.18;
+        this.particles.burst({
+          pos: this._ambientSprayPos,
+          count: 3,
+          speed: 4.8 + wallDragStrength * 1.8,
+          spread: 0.55,
+          upward: 0.52,
+          life: 0.38,
+          size: 0.24,
+          color: 0xeaffff,
+          kind: 'drop',
+          velX: -1.6,
+          velZ: 4.2,
+        });
+        this.particles.burst({
+          pos: this._ambientSprayPos,
+          count: 2,
+          speed: 3.6,
+          spread: 0.65,
+          upward: 0.38,
+          life: 0.42,
+          size: 0.46,
+          color: 0xf4ffff,
+          kind: 'mist',
+          velX: -1.2,
+          velZ: 3.6,
+        });
+      }
+    }
 
     this.racerPool.p1Badge.sprite.position.set(
       this._wavePos.x,
@@ -2827,6 +3029,19 @@ export class SurfEngine {
       if (e.kind === 'fin' && e.swimSpeed) {
         e.u += e.swimSpeed * dt;
         if (e.u > 0.62 || e.u < 0.14) e.swimSpeed *= -1;
+      }
+
+      // Keep pre-spawned hazards from hiding blind inside a newly enclosed barrel pocket
+      if (
+        e.kind !== 'shell' &&
+        e.kind !== 'ring' &&
+        e.z < -18 &&
+        (this.waveSection === 'barrel' || this.barrelClose > 0.4) &&
+        e.u > 0.23 &&
+        e.u < 0.59
+      ) {
+        const pushOut = e.u < 0.44 ? -0.26 : 0.26;
+        e.u = THREE.MathUtils.clamp(e.u + pushOut * dt, 0.12, 0.64);
       }
 
       sampleWaveSurface(e.u, e.z, waveParams, this._entitySample);
