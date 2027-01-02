@@ -213,6 +213,7 @@ export class SurfEngine {
   private sprayTimer = 0;
   private lipMistTimer = 0;
   private sprayCurtainTimer = 0;
+  private touchdownSprayTimer = 0;
   private crashScatterTimer = 0;
   private chaseSprayTimer = 0;
   private lipCrashCooldown = 0;
@@ -301,6 +302,7 @@ export class SurfEngine {
     closeK: 0,
     faceMod: 1,
   };
+  private _impactRow: WaveRowCache = { ...this._camRow };
   private _camLipPt = new THREE.Vector3();
   private _wavePos = new THREE.Vector3();
   private _waveNormal = new THREE.Vector3();
@@ -458,7 +460,7 @@ export class SurfEngine {
 
     this.racerPool = createRacerPool(this.scene);
 
-    this.particles = createParticleSystem();
+    this.particles = createParticleSystem(this.waveVisuals.noiseTexture);
     this.scene.add(this.particles.points);
 
     this.objectFactory = createObjectFactory();
@@ -752,6 +754,7 @@ export class SurfEngine {
     this.overtakeWarnCooldown = 0;
     this.fadeWarnCooldown = 0;
     this.sprayCurtainTimer = 0;
+    this.touchdownSprayTimer = 0;
     this.chaseSprayTimer = 0;
     this.soupSprayTimer = 0;
     this.lipCrashCooldown = 0;
@@ -2588,6 +2591,83 @@ export class SurfEngine {
       }
     }
 
+    // Lip-water touchdown splash: fractal foam plumes, flying droplets/bubbles & low skimming mist right where the barrel lip slams the surface
+    this.touchdownSprayTimer += dt;
+    if (this.touchdownSprayTimer >= 0.038 * rateDiv) {
+      this.touchdownSprayTimer = 0;
+      for (let k = 0; k < 2; k++) {
+        const impactZ = THREE.MathUtils.clamp(
+          this.peelZ - 12.0 + Math.random() * 20.0,
+          -54.0,
+          16.0
+        );
+        prepareWaveRow(impactZ, waveParams, this._impactRow);
+        if (this._impactRow.curlOn > 0.35) {
+          sampleWaveRowPoint(0.99, this._impactRow, this._curtainPos);
+          const floorY =
+            this._impactRow.collapse > 0.35
+              ? this._impactRow.seamY + 0.18 * this._impactRow.env
+              : this._impactRow.seamY - 0.04;
+          const aboveWater = this._curtainPos.y - floorY;
+          if (aboveWater < 0.95) {
+            const prox = 1.0 - THREE.MathUtils.clamp(aboveWater / 0.95, 0, 1);
+            const impact =
+              prox *
+              Math.max(
+                this._impactRow.barrel,
+                this._impactRow.pitch * 0.9,
+                this._impactRow.collapse * 0.7
+              );
+            if (impact > 0.22) {
+              this._curtainPos.y = floorY + 0.12;
+              // 1. Boiling fractal foam cushion erupting upward & outward (-X)
+              this.particles.burst({
+                pos: this._curtainPos,
+                count: impact > 0.65 ? 3 : 2,
+                speed: 4.2 + impact * 2.8 + this.swellBoost * 1.4,
+                spread: 1.25,
+                upward: 0.62,
+                life: 0.64,
+                size: 0.92 + impact * 0.38,
+                color: 0xf4ffff,
+                kind: 'foam',
+                velX: -2.4 - impact * 1.6,
+                velZ: 2.2,
+              });
+              // 2. Ballistic water droplets & rising bubbles flung off the impact line
+              this.particles.burst({
+                pos: this._curtainPos,
+                count: impact > 0.65 ? 4 : 2,
+                speed: 5.4 + impact * 3.6 + this.swellBoost * 1.5,
+                spread: 1.55,
+                upward: 0.78,
+                life: 0.52,
+                size: 0.2 + (k === 0 ? 0.14 : 0.04),
+                color: 0xffffff,
+                kind: Math.random() < 0.28 ? 'bubble' : 'drop',
+                velX: -2.8 - impact * 1.8,
+                velZ: 3.0,
+              });
+              // 3. Low skimming fractal spray mist rolling outward over the trough/ocean
+              this.particles.burst({
+                pos: this._curtainPos,
+                count: 2,
+                speed: 3.6 + impact * 2.2,
+                spread: 1.35,
+                upward: 0.26,
+                life: 0.72,
+                size: 1.15 + impact * 0.35,
+                color: 0xeaffff,
+                kind: 'mist',
+                velX: -3.2 - impact * 1.5,
+                velZ: 2.6,
+              });
+            }
+          }
+        }
+      }
+    }
+
     // Lip-crash scatter: many translucent droplets/bubbles of varied size flung off the pitching lip,
     // plus an impact plume where the lip lands (real-wave reference: flying beads over a fluffy foam mass).
     this.crashScatterTimer += dt;
@@ -3210,6 +3290,19 @@ export class SurfEngine {
         const wy = sampleWaterSurfaceYAtX(this._camPos.x, this._camRow);
         if (this._camPos.y < wy + 1.15) this._camPos.y = wy + 1.15;
       }
+    } else {
+      for (const checkZ of [this._camPos.z, this._camPos.z - 1.2]) {
+        prepareWaveRow(checkZ, params, this._camRow);
+        let minWaveX = sampleFaceXAtY(this._camPos.y + 0.6, this._camRow);
+        if (this._camRow.curlOn > 0.2) {
+          const flarePad = this._camRow.curlOn * (0.4 + 0.9 * this._camRow.closeK);
+          for (const uS of [0.78, 0.88, 0.95, 1.0]) {
+            sampleWaveRowPoint(uS, this._camRow, this._camLipPt);
+            minWaveX = Math.min(minWaveX, this._camLipPt.x - flarePad);
+          }
+        }
+        this._camPos.x = Math.min(this._camPos.x, minWaveX - 2.2);
+      }
     }
 
     const lerpRate = isRidingPhase && insideView ? 7.0 : 4.8;
@@ -3242,6 +3335,16 @@ export class SurfEngine {
               ? THREE.MathUtils.lerp(this.camera.position.x, targetInX, Math.min(1, dt * 16))
               : targetInX;
         }
+      }
+    } else if (this._camRow.curlOn > 0.2) {
+      let minLipX = sampleFaceXAtY(this.camera.position.y + 0.5, this._camRow);
+      const flarePad = this._camRow.curlOn * (0.4 + 0.9 * this._camRow.closeK);
+      for (const uS of [0.84, 0.94, 1.0]) {
+        sampleWaveRowPoint(uS, this._camRow, this._camLipPt);
+        minLipX = Math.min(minLipX, this._camLipPt.x - flarePad);
+      }
+      if (this.camera.position.x > minLipX - 1.8) {
+        this.camera.position.x = minLipX - 1.8;
       }
     }
 

@@ -268,3 +268,8 @@ a1 = mix(a1, 0.12, glide);  a2 = mix(a2, -0.10, glide);  a3 = mix(a3, -0.18, gli
 - **파도 너머 우측 바다 (`waveMesh.ts`, `waveMath.ts`, `environment.ts`, `constants.ts`)**:
   - `waveMath.ts`/`waveMesh.ts`의 비파괴 뒷면(`u > 0.68`, `curlOn → 0`)을 `seamY`까지 7.5m 완만하게 연결하고 `WAVE_FRAGMENT_SHADER`의 `gl_FrontFacing` 노멀 반전 및 `insideMask` 마스킹으로 닫힌 배럴 외부 음영 왜곡을 제거.
   - `OUTER_OCEAN_FRAGMENT_SHADER`를 좌우 대칭(`abs(vWorldPos.x)`)으로 확장하고 동일 프래그먼트 셰이더를 공유하는 `backOcean` 메쉬(드로우콜 +1, `x = -15.4 .. +240`) 및 `skyMat` 수평선 하단 바다 폴백을 추가.
+- **배럴 착수 프랙탈 분해 & 충격 파티클 (`F1 + F2 + P1 + P2`, 드로우콜 +0 · 텍스처 +0 KB · GC 0)**:
+  - **F1 (`waveMesh.ts` `evalRowPoint`)**: 시각 전용(`applyScallop`) 경로에 C1 스플래시 에이프런 곡선(수면 위 `knee = 0.42`부터 `-X` 플레어)과 4옥타브 리지드 프랙탈 스캘럽을 추가해 직선 절단 실루엣을 제거(물리·카메라 판정 무영향).
+  - **F2 (`waveMesh.ts` `SHARED_FRACTAL_SPLASH_GLSL`, `evalFractalCurtain`)**: 닫힌 배럴의 `solidTip` 단색 띠를 도메인 워핑 리지드 프랙탈 물줄기 결·노멀 요철 및 태양/언더립 음영(`foamWrap`·`underLipShade`)으로 분해하고, 늘어난 UV `discard` 대신 월드 좌표 등방성 `(worldZ, vWorldPos.y)` 프랙탈 물방울 가장자리(`u > 0.952`, 착수 시 실선화·저사양 모바일 미스트 페이드)를 적용. `outerOcean`은 `WAVE_SEAM_X`에 전용 정점 열(`aSeamFactor = 1.0`)을 두고 스카이 반사·안개 계수와 월드 좌표 연속 `evalFractalSplashFoam` 거품 벨트를 일치시켜 `u = 0` 경계를 가로질러 충격 거품·동심원 리플로 융합.
+  - **P1 (`particles.ts`, `SurfEngine.ts`)**: 공용 `noiseTexture`와 정적 `aSeed` 속성을 입혀 `mist`/`foam` 입자 자체를 회전·프랙탈 워핑·레이스 침식으로 찢어내고 근거리 렌즈 페이드(`vCamFade`)를 추가. `touchdownSprayTimer`가 `u = 0.99` 실제 착수 접점(`aboveWater < 0.95m`)을 추적해 `foam`·`drop`/`bubble`·저공 `mist` 3종을 방출.
+  - **P2 (`waveMesh.ts` `FOAM_GPU_VERT`/`FOAM_CLOUD_FRAG`, `qualityController.ts`)**: `FOAM_PRIMARY_COUNT`를 `60 롤러 + 24 내부 볼 + 32 착수 쿠션(kind=3) = 116`(티어별 `46/70/94/116`)으로 교차 배치(interleave)해 전 품질 티어에서 착수 포말 쿠션이 유지되며, `FOAM_CLOUD_FRAG`에도 도메인 워핑 프랙탈 가장자리 침식을 적용.

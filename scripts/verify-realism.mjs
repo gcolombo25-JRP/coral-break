@@ -342,6 +342,9 @@ async function main() {
     // 5. QualityController checks
     const qc = new qualityMod.QualityController({ isLowSpec: false, deviceDpr: 2.0 });
     assert.equal(qc.settings.tier, 3, 'desktop should start at tier 3');
+    assert.equal(qc.settings.foamPrimaryCount, 116, 'tier 3 foamPrimaryCount should be 116');
+    const qcLow = new qualityMod.QualityController({ isLowSpec: true, deviceDpr: 1.0, initialTier: 0 });
+    assert.equal(qcLow.settings.foamPrimaryCount, 46, 'tier 0 foamPrimaryCount should be 46');
     let downgraded = false;
     for (let i = 0; i < 80; i++) {
       if (qc.recordFrame(0.025, true)) downgraded = true;
@@ -359,6 +362,46 @@ async function main() {
     assert.ok(upgraded, 'should upgrade after >8s of 10ms frames');
     assert.equal(qc.settings.tier, 3, 'should recover back to tier 3');
     console.log('✓ qualityController.ts verified');
+
+    // 6. ParticleSystem checks (shared noiseTexture, aSeed attribute, 5 kinds lifecycle, non-owned dispose)
+    const particlesMod = await server.ssrLoadModule('/src/game/particles.ts');
+    const sharedTex = noiseMod.createWaveNoiseTexture(64);
+    let sharedDisposed = false;
+    const origDispose = sharedTex.dispose.bind(sharedTex);
+    sharedTex.dispose = () => {
+      sharedDisposed = true;
+      origDispose();
+    };
+    const ps = particlesMod.createParticleSystem(sharedTex);
+    assert.ok(ps.points instanceof THREE.Points, 'particles.points must be THREE.Points');
+    for (const attrName of ['aSeed', 'aSize', 'aKind', 'aLife']) {
+      assert.ok(ps.points.geometry.attributes[attrName], `missing particle attr ${attrName}`);
+    }
+    const origin = new THREE.Vector3(-8, 0.2, 2);
+    for (const kind of ['mist', 'drop', 'spark', 'foam', 'bubble']) {
+      ps.burst({ pos: origin, count: 4, speed: 5, spread: 1.2, upward: 0.6, life: 0.25, size: 0.8, color: 0xffffff, kind });
+    }
+    ps.update(0.05, 22);
+    const pPos = ps.points.geometry.attributes.position;
+    const pSize = ps.points.geometry.attributes.aSize;
+    let activeCount = 0;
+    for (let i = 0; i < 20; i++) {
+      assert.ok(Number.isFinite(pPos.getX(i)) && Number.isFinite(pPos.getY(i)) && Number.isFinite(pPos.getZ(i)), 'finite particle pos');
+      if (pSize.getX(i) > 0) activeCount++;
+    }
+    assert.ok(activeCount === 20, `expected 20 active particles, got ${activeCount}`);
+    for (let f = 0; f < 40; f++) {
+      ps.update(0.05, 22);
+    }
+    let remaining = 0;
+    for (let i = 0; i < 20; i++) {
+      if (pSize.getX(i) > 0) remaining++;
+    }
+    assert.equal(remaining, 0, `expected all particles decayed to 0, got ${remaining}`);
+    ps.dispose();
+    assert.equal(sharedDisposed, false, 'ParticleSystem.dispose() must not dispose shared noiseTexture');
+    origDispose();
+    console.log('✓ particles.ts verified (5 kinds, aSeed, decay, shared texture ownership)');
 
     console.log('ALL REALISM CHECKS PASSED');
   } finally {

@@ -32,7 +32,7 @@ interface TierSpec {
 const TIER_SPECS: readonly TierSpec[] = [
   {
     maxBirds: 6,
-    foamPrimaryCount: 36,
+    foamPrimaryCount: 46,
     foamChaseCount: 14,
     particleRateScale: 0.5,
     detailScale: 0.5,
@@ -41,7 +41,7 @@ const TIER_SPECS: readonly TierSpec[] = [
   },
   {
     maxBirds: 9,
-    foamPrimaryCount: 54,
+    foamPrimaryCount: 70,
     foamChaseCount: 20,
     particleRateScale: 0.68,
     detailScale: 0.68,
@@ -50,7 +50,7 @@ const TIER_SPECS: readonly TierSpec[] = [
   },
   {
     maxBirds: 12,
-    foamPrimaryCount: 72,
+    foamPrimaryCount: 94,
     foamChaseCount: 28,
     particleRateScale: 0.85,
     detailScale: 0.85,
@@ -59,7 +59,7 @@ const TIER_SPECS: readonly TierSpec[] = [
   },
   {
     maxBirds: 16,
-    foamPrimaryCount: 90,
+    foamPrimaryCount: 116,
     foamChaseCount: 36,
     particleRateScale: 1.0,
     detailScale: 1.0,

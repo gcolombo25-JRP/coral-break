@@ -45,7 +45,24 @@ export interface ParticleSystem {
 
 const MAX_PARTICLES = 1200;
 
-export function createParticleSystem(): ParticleSystem {
+export function createParticleSystem(noiseTexture?: THREE.Texture): ParticleSystem {
+  const ownsNoiseTex = !noiseTexture;
+  let tex: THREE.Texture;
+  if (noiseTexture) {
+    tex = noiseTexture;
+  } else {
+    const fallback = new THREE.DataTexture(
+      new Uint8Array([168, 168, 168, 168]),
+      1,
+      1,
+      THREE.RGBAFormat
+    );
+    fallback.wrapS = THREE.RepeatWrapping;
+    fallback.wrapT = THREE.RepeatWrapping;
+    fallback.needsUpdate = true;
+    tex = fallback;
+  }
+
   const particles: Particle[] = [];
   for (let i = 0; i < MAX_PARTICLES; i++) {
     particles.push({
@@ -68,6 +85,10 @@ export function createParticleSystem(): ParticleSystem {
   const sizes = new Float32Array(MAX_PARTICLES);
   const kinds = new Float32Array(MAX_PARTICLES);
   const lives = new Float32Array(MAX_PARTICLES);
+  const seeds = new Float32Array(MAX_PARTICLES);
+  for (let i = 0; i < MAX_PARTICLES; i++) {
+    seeds[i] = (i * 0.6180339887) % 1;
+  }
 
   const posAttr = new THREE.BufferAttribute(positions, 3);
   const colAttr = new THREE.BufferAttribute(colors, 3);
@@ -81,32 +102,44 @@ export function createParticleSystem(): ParticleSystem {
   geo.setAttribute('aSize', sizeAttr);
   geo.setAttribute('aKind', kindAttr);
   geo.setAttribute('aLife', lifeAttr);
+  geo.setAttribute('aSeed', new THREE.BufferAttribute(seeds, 1));
 
-  // Multi-kind optical water spray, crisp droplets, sunlit sparks, airy foam & bubbles
+  // Multi-kind optical water spray, crisp droplets, sunlit sparks, airy fractal foam & bubbles
   const mat = new THREE.ShaderMaterial({
     transparent: true,
     depthWrite: false,
     vertexColors: true,
+    uniforms: {
+      uNoise: { value: tex },
+    },
     vertexShader: /* glsl */ `
       attribute float aSize;
       attribute float aKind;
       attribute float aLife;
+      attribute float aSeed;
       varying vec3 vColor;
       varying float vKind;
       varying float vLife;
+      varying float vSeed;
+      varying float vCamFade;
       void main() {
         vColor = color;
         vKind = aKind;
         vLife = aLife;
+        vSeed = aSeed;
         vec4 mv = modelViewMatrix * vec4(position, 1.0);
-        gl_PointSize = aSize * (260.0 / max(1.0, -mv.z));
+        vCamFade = smoothstep(0.65, 2.1, -mv.z);
+        gl_PointSize = min(115.0, aSize * (260.0 / max(1.0, -mv.z)));
         gl_Position = projectionMatrix * mv;
       }
     `,
     fragmentShader: /* glsl */ `
+      uniform sampler2D uNoise;
       varying vec3 vColor;
       varying float vKind;
       varying float vLife;
+      varying float vSeed;
+      varying float vCamFade;
 
       void main() {
         vec2 uv = gl_PointCoord - vec2(0.5);
@@ -118,16 +151,24 @@ export function createParticleSystem(): ParticleSystem {
         vec3 col = vColor;
 
         if (vKind < 0.5) {
-          // 0: Soft billowing backlit ocean spray mist
-          float halo = pow(max(0.0, 1.0 - d * 2.0), 1.9);
-          float core = smoothstep(0.32, 0.05, d) * 0.35;
-          alpha = (halo * 0.55 + core) * vLife * 0.72;
-          col = mix(vec3(0.84, 0.98, 1.0), vColor, smoothstep(0.45, 0.08, d));
+          // 0: Soft billowing fractal backlit ocean spray mist
+          float ang = vSeed * 6.28318 + (1.0 - vLife) * 0.85;
+          float cs = cos(ang);
+          float sn = sin(ang);
+          vec2 rotUv = vec2(uv.x * cs - uv.y * sn, uv.x * sn + uv.y * cs);
+          vec4 nTex = texture2D(uNoise, rotUv * 0.58 + vec2(vSeed * 3.1, vSeed * 5.7));
+          float frac = nTex.r * 0.45 + nTex.g * 0.35 + nTex.b * 0.20;
+          float wd = d + (frac - 0.52) * 0.24 + (nTex.a - 0.5) * 0.08;
+          float erode = smoothstep((1.0 - vLife) * 0.55, (1.0 - vLife) * 0.55 + 0.42, frac + (0.5 - d) * 0.55);
+          float halo = pow(max(0.0, 1.0 - wd * 2.04), 1.65) * erode;
+          float core = smoothstep(0.34, 0.04, wd) * 0.32 * erode;
+          alpha = (halo * 0.62 + core) * vLife * 0.78 * vCamFade;
+          col = mix(vec3(0.84, 0.98, 1.0), vColor, smoothstep(0.45, 0.08, wd));
         } else if (vKind < 1.5) {
           // 1: Crisp sunlit water droplet bead with specular pinpoint
           float edge = smoothstep(0.46, 0.18, d);
           float glint = smoothstep(0.22, 0.02, length(uv - vec2(-0.12, -0.14)));
-          alpha = edge * (0.4 + 0.55 * vLife);
+          alpha = edge * (0.4 + 0.55 * vLife) * vCamFade;
           col = mix(mix(vec3(0.68, 0.96, 1.0), vColor, 0.5), vec3(1.0), glint * 0.9);
         } else if (vKind < 2.5) {
           // 2: 4-point sunlit diamond sparkle glint (shells / sun rings / barrel clear)
@@ -136,19 +177,27 @@ export function createParticleSystem(): ParticleSystem {
           float star = smoothstep(0.14, 0.0, min(ax, ay)) * smoothstep(0.5, 0.05, max(ax, ay));
           float core = smoothstep(0.24, 0.0, d);
           float twinkle = 0.65 + 0.35 * sin(vLife * 26.0);
-          alpha = clamp((star * 0.85 + core * 0.95) * fadeOut * twinkle, 0.0, 1.0);
+          alpha = clamp((star * 0.85 + core * 0.95) * fadeOut * twinkle, 0.0, 1.0) * vCamFade;
           col = mix(vColor, vec3(1.0, 1.0, 0.94), core * 0.75);
         } else if (vKind < 3.5) {
-          // 3: Fluffy airy whitewater foam plume
-          float puff = pow(max(0.0, 1.0 - d * 2.0), 1.35);
-          float inner = smoothstep(0.4, 0.08, d) * 0.4;
-          alpha = clamp((puff * 0.62 + inner) * vLife * 0.82, 0.0, 0.86);
-          col = mix(vec3(0.80, 0.96, 0.99), vec3(1.0), smoothstep(0.42, 0.1, d));
+          // 3: Fluffy lacy fractal whitewater foam plume
+          float ang = vSeed * 6.28318 - (1.0 - vLife) * 1.1;
+          float cs = cos(ang);
+          float sn = sin(ang);
+          vec2 rotUv = vec2(uv.x * cs - uv.y * sn, uv.x * sn + uv.y * cs);
+          vec4 nTex = texture2D(uNoise, rotUv * 0.68 + vec2(vSeed * 4.3, vSeed * 2.9));
+          float frac = nTex.r * 0.40 + nTex.g * 0.32 + nTex.b * 0.28;
+          float wd = d + (frac - 0.50) * 0.23 + (nTex.a - 0.5) * 0.09;
+          float erode = smoothstep((1.0 - vLife) * 0.52, (1.0 - vLife) * 0.52 + 0.40, frac + (0.5 - d) * 0.60);
+          float puff = pow(max(0.0, 1.0 - wd * 2.02), 1.30) * erode;
+          float inner = smoothstep(0.40, 0.07, wd) * 0.42 * erode;
+          alpha = clamp((puff * 0.68 + inner) * vLife * 0.88, 0.0, 0.90) * vCamFade;
+          col = mix(vec3(0.78, 0.96, 0.99), vec3(1.0), clamp(smoothstep(0.44, 0.08, wd) * 0.7 + frac * 0.4, 0.0, 1.0));
         } else {
           // 4: Translucent hollow rising bubble ring
           float ring = smoothstep(0.22, 0.36, d) * smoothstep(0.49, 0.39, d);
           float spec = smoothstep(0.14, 0.02, length(uv - vec2(-0.14, -0.14)));
-          alpha = clamp((ring * 0.75 + spec * 0.85) * vLife * 0.85, 0.0, 0.9);
+          alpha = clamp((ring * 0.75 + spec * 0.85) * vLife * 0.85, 0.0, 0.9) * vCamFade;
           col = mix(vec3(0.75, 0.98, 1.0), vec3(1.0), spec);
         }
 
@@ -290,6 +339,7 @@ export function createParticleSystem(): ParticleSystem {
   function dispose() {
     geo.dispose();
     mat.dispose();
+    if (ownsNoiseTex) tex.dispose();
   }
 
   return { points, burst, update, dispose };
