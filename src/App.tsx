@@ -4,6 +4,7 @@ import {
   ChevronLeft,
   ChevronRight,
   Compass,
+  ExternalLink,
   Flame,
   Heart,
   Maximize2,
@@ -11,12 +12,14 @@ import {
   Play,
   RotateCcw,
   RotateCw,
+  Share2,
   Smartphone,
   Sparkles,
   Trophy,
   Volume2,
   VolumeX,
   Waves,
+  X,
 } from 'lucide-react';
 import { SurfEngine } from './game/SurfEngine';
 import { BOARD_SKINS, MAX_LIVES, WAVE_SETS } from './game/constants';
@@ -41,6 +44,33 @@ function isTouchMobile(): boolean {
     window.matchMedia?.('(pointer: coarse)').matches ||
     Math.min(window.innerWidth, window.innerHeight) < 620
   );
+}
+
+function getInAppBrowserKind(): 'kakao' | 'other' | null {
+  if (typeof navigator === 'undefined') return null;
+  const ua = navigator.userAgent || '';
+  if (/KAKAOTALK/i.test(ua)) return 'kakao';
+  if (/NAVER\(|Instagram|FBAN|FBAV|Line\/|wv\)|DaumApps/i.test(ua)) return 'other';
+  return null;
+}
+
+function openInExternalBrowser(): void {
+  if (typeof window === 'undefined') return;
+  const url = window.location.href;
+  const kind = getInAppBrowserKind();
+  if (kind === 'kakao') {
+    window.location.href = `kakaotalk://web/openExternal?url=${encodeURIComponent(url)}`;
+    return;
+  }
+  const ua = navigator.userAgent || '';
+  if (/Android/i.test(ua)) {
+    const stripped = url.replace(/^https?:\/\//i, '');
+    const scheme = url.startsWith('http://') ? 'http' : 'https';
+    window.location.href = `intent://${stripped}#Intent;scheme=${scheme};package=com.android.chrome;end`;
+    return;
+  }
+  // iOS generic in-app browser fallback: copy URL so user can paste into Safari
+  void navigator.clipboard?.writeText(url).catch(() => {});
 }
 
 async function requestMobileFullscreenAndLandscape(): Promise<void> {
@@ -138,10 +168,13 @@ export function App() {
   const [scoreStatus, setScoreStatus] = useState<'idle' | 'saving' | 'saved' | 'error'>('idle');
   // Auto-open non-blocking QR side dock on desktop start; keep closed by default on mobile
   const [showRemoteModal, setShowRemoteModal] = useState(() => !isTouchMobile());
-  const [totalRacers, setTotalRacers] = useState(1);
+  const [totalRacers, setTotalRacers] = useState(() => (isTouchMobile() ? 4 : 1));
   const [calTargetSlot, setCalTargetSlot] = useState(1);
-  const [showVirtualPhone, setShowVirtualPhone] = useState(true);
-  const [showPracticeGuide, setShowPracticeGuide] = useState(true);
+  const [showVirtualPhone, setShowVirtualPhone] = useState(() => !isTouchMobile());
+  const [showPracticeGuide, setShowPracticeGuide] = useState(() => !isTouchMobile());
+  const [inAppKind] = useState<'kakao' | 'other' | null>(() => getInAppBrowserKind());
+  const [dismissInAppBanner, setDismissInAppBanner] = useState(false);
+  const [shareCopied, setShareCopied] = useState(false);
   const [dismissPortraitHint, setDismissPortraitHint] = useState(false);
   const [isMobile, setIsMobile] = useState(() => isTouchMobile());
   const [isMobilePortrait, setIsMobilePortrait] = useState(() =>
@@ -188,6 +221,17 @@ export function App() {
   }, []);
 
   useEffect(() => {
+    if (inAppKind !== 'kakao') return;
+    try {
+      if (sessionStorage.getItem('coral_kakao_ext_tried')) return;
+      sessionStorage.setItem('coral_kakao_ext_tried', '1');
+    } catch {
+      // sessionStorage may be blocked in restricted webviews
+    }
+    openInExternalBrowser();
+  }, [inAppKind]);
+
+  useEffect(() => {
     return () => {
       if (localGyroZeroTimerRef.current !== null) {
         window.clearTimeout(localGyroZeroTimerRef.current);
@@ -200,6 +244,8 @@ export function App() {
     if (!el) return;
     const engine = new SurfEngine(el, setHud);
     engineRef.current = engine;
+    const defaultRacers = isTouchMobile() ? 4 : 1;
+    engine.setTotalRacers(defaultRacers);
 
     const hub = new SurfRemoteHub();
     remoteHubRef.current = hub;
@@ -356,8 +402,30 @@ export function App() {
   const handleStartPractice = (slot?: number) => {
     const target = slot ?? remoteStatus.slots[0] ?? 1;
     setCalTargetSlot(target);
-    setShowVirtualPhone(true);
+    setShowVirtualPhone(!isTouchMobile());
     engineRef.current?.startPractice(target - 1);
+  };
+  const handleCopyLink = () => {
+    const url = typeof window !== 'undefined' ? window.location.href : 'https://coral-break.pages.dev';
+    void navigator.clipboard?.writeText(url).catch(() => {});
+    setShareCopied(true);
+    window.setTimeout(() => setShareCopied(false), 1800);
+  };
+  const handleShareGame = async () => {
+    const url = typeof window !== 'undefined' ? window.location.href : 'https://coral-break.pages.dev';
+    if (typeof navigator !== 'undefined' && typeof navigator.share === 'function') {
+      try {
+        await navigator.share({
+          title: 'CORAL BREAK — 3D 서핑',
+          text: '에메랄드빛 파도와 배럴을 가르는 3D 서핑 게임!',
+          url,
+        });
+        return;
+      } catch {
+        // User canceled or share sheet unavailable — fall through to copy
+      }
+    }
+    handleCopyLink();
   };
   const handleChangeCalSlot = (slot: number) => {
     setCalTargetSlot(slot);
@@ -821,6 +889,41 @@ export function App() {
       {/* Title Screen — floats cleanly over the live 3D emerald wave */}
       {hud.phase === 'title' && (
         <section className="overlay-screen" id="title-screen">
+          {inAppKind && !dismissInAppBanner && (
+            <div className="inapp-banner" id="inapp-banner" role="status">
+              <span className="inapp-banner-text">
+                {inAppKind === 'kakao'
+                  ? '카톡 브라우저에서는 전체화면이 제한됩니다'
+                  : '인앱 브라우저에서는 전체화면이 제한될 수 있습니다'}
+              </span>
+              <div className="inapp-banner-actions">
+                <button
+                  id="btn-inapp-open-ext"
+                  className="inapp-cta-btn"
+                  onClick={openInExternalBrowser}
+                >
+                  <ExternalLink size={13} />
+                  <span>전체화면 브라우저로 열기</span>
+                </button>
+                <button
+                  id="btn-inapp-copy"
+                  className="inapp-copy-btn"
+                  onClick={handleCopyLink}
+                >
+                  {shareCopied ? '복사됨' : '링크 복사'}
+                </button>
+                <button
+                  id="btn-inapp-close"
+                  className="inapp-close-btn"
+                  aria-label="배너 닫기"
+                  onClick={() => setDismissInAppBanner(true)}
+                >
+                  <X size={14} />
+                </button>
+              </div>
+            </div>
+          )}
+
           <div className="title-hero">
             <h1 className="game-logo">CORAL BREAK</h1>
             <p className="game-subtitle">에메랄드빛 파도와 배럴을 가르는 3D 서핑</p>
@@ -868,6 +971,15 @@ export function App() {
               >
                 <Compass size={16} />
                 <span>연습장 · 센서 보정</span>
+              </button>
+
+              <button
+                id="btn-title-share"
+                className="title-remote-btn"
+                onClick={() => void handleShareGame()}
+              >
+                <Share2 size={16} />
+                <span>{shareCopied ? '링크 복사됨' : '공유'}</span>
               </button>
             </div>
 

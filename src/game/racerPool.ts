@@ -119,6 +119,7 @@ export interface RacerPoolUpdateArgs {
   entities: SpawnEntity[];
   waveParams: WaveEvalParams;
   remoteSlots: RemoteSlotInputProvider[];
+  paceScale?: number;
 }
 
 export interface RacerPool {
@@ -417,6 +418,7 @@ export function createRacerPool(scene: THREE.Scene): RacerPool {
       entities,
       waveParams,
       remoteSlots,
+      paceScale = 1.0,
     } = args;
 
     const activeCount = Math.max(0, Math.min(7, totalRacers - 1));
@@ -549,18 +551,19 @@ export function createRacerPool(scene: THREE.Scene): RacerPool {
           : r.aiSkill === 'mid'
           ? -1.25
           : -3.1;
-        const targetSpeed = THREE.MathUtils.clamp(
-          activeSet.baseSpeed +
-            THREE.MathUtils.smoothstep(r.u, 0.24, 0.58) * (3.0 + steepness * 1.8) +
-            surgeHere * 3.2 +
-            swellBoost * BIG_SWELL_SPEED_BOOST -
-            whitewater * 5.2 +
-            (pump ? 4.4 : 0) +
-            r.remotePumpBoost * 3.8 +
-            skillSpeedBias,
-          14,
-          activeSet.baseSpeed + 18.5
-        );
+        const targetSpeed =
+          THREE.MathUtils.clamp(
+            activeSet.baseSpeed +
+              THREE.MathUtils.smoothstep(r.u, 0.24, 0.58) * (3.0 + steepness * 1.8) +
+              surgeHere * 3.2 +
+              swellBoost * BIG_SWELL_SPEED_BOOST -
+              whitewater * 5.2 +
+              (pump ? 4.4 : 0) +
+              r.remotePumpBoost * 3.8 +
+              skillSpeedBias,
+            14,
+            activeSet.baseSpeed + 18.5
+          ) * paceScale;
         r.speed = THREE.MathUtils.lerp(r.speed, targetSpeed, dt * 3.6);
         r.runDistance += r.speed * dt;
 

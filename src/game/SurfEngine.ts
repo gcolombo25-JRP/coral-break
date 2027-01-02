@@ -118,6 +118,7 @@ export class SurfEngine {
   private travelDist = 0; // Ambient ocean wave scroll (continues gently on title/gameover)
   private runDistance = 0; // Player run distance (freezes immediately on gameover)
   private speed = 22;
+  private paceScale = 1.0;
   private combo = 1;
   private comboTimer = 0;
   private lives = MAX_LIVES;
@@ -486,6 +487,8 @@ export class SurfEngine {
     window.addEventListener('keyup', this.handleKeyUp);
     window.addEventListener('blur', this.handleWindowBlur);
 
+    this.syncMobilePaceScale();
+
     // Kick off render loop
     this.lastTimestamp = performance.now();
     this.emitHud();
@@ -795,7 +798,7 @@ export class SurfEngine {
     this.practiceSlot = Math.max(0, Math.min(7, Math.floor(targetSlot)));
     this.waveSet = 1;
     this.setName = WAVE_SETS[0].name;
-    this.speed = WAVE_SETS[0].baseSpeed;
+    this.speed = WAVE_SETS[0].baseSpeed * this.paceScale;
     this.lives = MAX_LIVES;
     this.runDistance = 0;
     this.gameoverRestartLock = 0;
@@ -1127,8 +1130,18 @@ export class SurfEngine {
     this.camera.aspect = w / h;
     this.camera.updateProjectionMatrix();
     this.renderer.setSize(w, h);
+    this.syncMobilePaceScale();
     if (this.phase === 'paused') this.pauseNeedsRender = true;
   };
+
+  private syncMobilePaceScale(): void {
+    const isMobile =
+      typeof window !== 'undefined' &&
+      (window.matchMedia?.('(pointer: coarse)').matches ||
+        Math.min(window.innerWidth, window.innerHeight) < 620);
+    // Phones feel visually faster due to smaller screens & wider horizontal FoV; scale to match PC feel
+    this.paceScale = isMobile ? 0.84 : 1.0;
+  }
 
   // ---- Gameplay Actions ----
 
@@ -3346,6 +3359,12 @@ export class SurfEngine {
     // Subtle FoV kick from speed, wave surge, Big Swell & lip jumps
     const speedFovBoost = THREE.MathUtils.clamp((this.speed - 22) * 0.28, 0, 5.5);
     targetFov += speedFovBoost + surgeFactor * 2.0 + this.swellBoost * 2.4 + this.fovKick;
+
+    // Normalize horizontal optical flow on ultra-wide mobile landscape screens (e.g. 2.16:1 vs PC 1.78:1)
+    const aspectExcess = Math.max(0, this.camera.aspect - 1.78);
+    if (aspectExcess > 0.01) {
+      targetFov -= Math.min(7.5, aspectExcess * 12.0);
+    }
 
     // Aim down the actual barrel exit mouth when riding inside or approaching a tube
     const isRidingPhase = this.phase === 'playing' || this.phase === 'practice';
